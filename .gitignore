@@ -24,4 +24,4 @@ go.work
 # IDE/tool specific
 .claude
 .idea
-.iml
+*.iml
