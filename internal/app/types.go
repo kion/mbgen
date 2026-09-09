@@ -374,10 +374,15 @@ type collectionData struct {
 
 // postCollectionRef is a single collection item reference declared in post frontmatter;
 // Collection/Item hold the raw titles as written (URIs are derived via normalizeURIString),
-// Media holds the item images resolved at parse time (post media dir, shared media fallback)
+// MediaRefs holds the raw item image references as written (in order, extensions optional),
+// Media holds the corresponding resolved images
+// — populated by resolveCollectionMedia (see collections.go)
+// once all posts are parsed, since references may resolve
+// via the media dirs of other posts referencing the same item
 type postCollectionRef struct {
 	Collection string
 	Item       string
+	MediaRefs  []string
 	Media      []media
 }
 

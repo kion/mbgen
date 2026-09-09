@@ -234,15 +234,19 @@ $ mbgen help [command]
       Books:
         - Some Book: book-cover.jpg
     ```
-    * item images are resolved the same way as all other post media:
+    * item images are resolved the same way as all other post media —
       the post media dir (`deploy/media/post/<post-id>/`) is checked first,
-      with a fallback to the shared media dir (`deploy/media/shared/`);
+      with a fallback to the shared media dir (`deploy/media/shared/`)
+      — and then, additionally, in the media dirs of the other posts referencing the same item (most recent post first),
+      so a post can list images that belong to related posts without moving them to the shared media dir;
       file extensions are optional (e.g. `game2-cover` resolves `game2-cover.*`)
     * an item does not have to be associated with an image in every referencing post (or at all) —
       all the images for a given item are aggregated across all the posts referencing it
-      (deduplicated, ordered from the most recent post to the oldest),
+      (deduplicated, ordered from the most recent post to the oldest,
+      with the image order within a single post preserved as written),
       and up to 3 of them are rendered within a single composite image container
-      on the corresponding collection page (items without any image get a placeholder container)
+      on the corresponding collection page (items without any image get a placeholder container);
+      to control the image order explicitly, list all the item images in the most recent referencing post
     * collection and item titles are rendered as-is, while the corresponding page URIs
       are automatically normalized the same way as tag URIs
     * the `generate` command then generates:

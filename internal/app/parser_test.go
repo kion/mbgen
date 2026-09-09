@@ -1308,18 +1308,35 @@ Post body.`
 	type expRef struct {
 		collection string
 		item       string
+		refs       []string
 		uris       []string
 	}
 	expected := []expRef{
-		{"Board Games", "Game 1", []string{"/media/post/coll-post/game1-cover1.jpg", "/media/post/coll-post/game1-cover2.jpg"}},
-		{"Board Games", "Game 2", []string{"/media/shared/shared-cover.jpg"}},
-		{"Board Games", "Game 3", nil},
-		{"Board Games", "Game 4", []string{"/media/post/coll-post/game4.png"}},
-		{"Books", "Some Book", nil},
+		{"Board Games", "Game 1", []string{"game1-cover1.jpg", "game1-cover2.jpg"}, []string{"/media/post/coll-post/game1-cover1.jpg", "/media/post/coll-post/game1-cover2.jpg"}},
+		{"Board Games", "Game 2", []string{"shared-cover.jpg"}, []string{"/media/shared/shared-cover.jpg"}},
+		{"Board Games", "Game 3", nil, nil},
+		{"Board Games", "Game 4", []string{"game4"}, []string{"/media/post/coll-post/game4.png"}},
+		{"Books", "Some Book", nil, nil},
 	}
 
 	if len(post.Collections) != len(expected) {
 		t.Fatalf("expected %d collection refs, got %d: %+v", len(expected), len(post.Collections), post.Collections)
+	}
+	// parse time keeps the raw image references only (in written order); no media resolved yet
+	for i, exp := range expected {
+		ref := post.Collections[i]
+		if !equalStringSlices(ref.MediaRefs, exp.refs) {
+			t.Errorf("ref[%d] %s/%s: expected raw image refs %v, got %v", i, exp.collection, exp.item, exp.refs, ref.MediaRefs)
+		}
+		if len(ref.Media) != 0 {
+			t.Errorf("ref[%d] %s/%s: expected no media resolved at parse time, got %v", i, exp.collection, exp.item, ref.Media)
+		}
+	}
+
+	post = resolveSinglePostCollectionMedia(post, defaultConfig())
+
+	if len(post.Warnings) != 0 {
+		t.Fatalf("expected no warnings after media resolution, got %v", post.Warnings)
 	}
 	for i, exp := range expected {
 		ref := post.Collections[i]
@@ -1357,6 +1374,7 @@ collections:
 Post body.`
 
 	post := parsePost("coll-warn-post", postContent, defaultConfig(), resLoader)
+	post = resolveSinglePostCollectionMedia(post, defaultConfig())
 
 	// valid refs are kept (without the unresolvable/non-image media)
 	if len(post.Collections) != 2 {

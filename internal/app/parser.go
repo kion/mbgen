@@ -132,6 +132,8 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 		}
 	}
 
+	resolveCollectionMedia(posts, config)
+
 	return posts
 }
 
@@ -226,7 +228,7 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 			}
 		}
 	}
-	collRefs, collWarnings := parseCollectionsMetaData(metaData, postId, config)
+	collRefs, collWarnings := parseCollectionsMetaData(metaData)
 	post.Collections = collRefs
 	post.Warnings = append(post.Warnings, collWarnings...)
 	if metaCollections := metaData[metaDataKeyMetaCollections]; metaCollections != nil {
@@ -279,7 +281,9 @@ func toStringKeyMap(v interface{}) (map[string]interface{}, bool) {
 // Returned refs are sorted by collection title (YAML map order is not preserved by the metadata parser,
 // and deterministic order keeps generated output stable across runs);
 // item order within each collection is preserved as written.
-func parseCollectionsMetaData(metaData map[string]interface{}, postId string, config appConfig) ([]postCollectionRef, []string) {
+// Image references are kept as written (see postCollectionRef.MediaRefs) — they are resolved later
+// by resolveCollectionMedia, once all posts are parsed.
+func parseCollectionsMetaData(metaData map[string]interface{}) ([]postCollectionRef, []string) {
 	raw := metaData[metaDataKeyCollections]
 	if raw == nil {
 		return nil, nil
@@ -342,47 +346,11 @@ func parseCollectionsMetaData(metaData map[string]interface{}, postId string, co
 			refs = append(refs, postCollectionRef{
 				Collection: collTitle,
 				Item:       itemTitle,
-				Media:      resolveCollectionRefMedia(imageRefs, itemTitle, collTitle, postId, config, &warnings),
+				MediaRefs:  slices.DeleteFunc(imageRefs, func(ref string) bool { return ref == "" }),
 			})
 		}
 	}
 	return refs, warnings
-}
-
-// resolveCollectionRefMedia resolves collection item image references
-// against the post's media dir with a shared-media fallback (same semantics as explicit `{media:...}` references);
-// warning on (and skipping) references that don't resolve to an existing image file
-func resolveCollectionRefMedia(imageRefs []string, itemTitle string, collTitle string, postId string, config appConfig, warnings *[]string) []media {
-	if len(imageRefs) == 0 {
-		return nil
-	}
-	contentDir := filepath.Join(deployDirName, mediaDirName, strings.ToLower(Post.String()), postId)
-	sharedDir := filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
-	var result []media
-	for _, ref := range imageRefs {
-		if ref == "" {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(ref))
-		var exists bool
-		if slices.Contains(imageFileExtensions, ext) || slices.Contains(videoFileExtensions, ext) {
-			exists = fileExists(filepath.Join(contentDir, ref)) || fileExists(filepath.Join(sharedDir, ref))
-		} else {
-			exists = len(expandMediaFileName(ref, contentDir)) > 0 || len(expandMediaFileName(ref, sharedDir)) > 0
-		}
-		if !exists {
-			*warnings = append(*warnings, fmt.Sprintf("collections: unresolved image reference \"%s\" (item \"%s\", collection \"%s\")", ref, itemTitle, collTitle))
-			continue
-		}
-		for _, m := range parseMediaFileNames([]string{ref}, Post, postId, config, true, nil) {
-			if m.Type != Image {
-				*warnings = append(*warnings, fmt.Sprintf("collections: image reference \"%s\" is not an image (item \"%s\", collection \"%s\")", ref, itemTitle, collTitle))
-				continue
-			}
-			result = append(result, m)
-		}
-	}
-	return result
 }
 
 func handleThumbnails(mediaDirPath string, config appConfig, thumbHandler imageThumbnailHandler) {

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -310,4 +312,241 @@ func TestCollectionGroupsWithMetaCollections(t *testing.T) {
 	if groups[1].Title != "Board Games" || groups[1].Link != "/collections/board-games/" {
 		t.Errorf("expected regular group with /collections/board-games/ link, got %+v", groups[1])
 	}
+}
+
+// requireTempCwd fails the test unless the working dir is the throwaway temp dir
+// set up by setupMediaCaptionFixture (see parser_test.go)
+// — guards against the helpers below ever writing fake content into the source tree
+func requireTempCwd(t *testing.T) {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(cwd, os.TempDir()) {
+		t.Fatalf("refusing to write test files outside the temp dir (cwd: %s); call setupMediaCaptionFixture first", cwd)
+	}
+}
+
+// writePostMedia creates fake media files under deploy/media/post/<postId>/ within the temp dir
+// set up by setupMediaCaptionFixture (which removes it on cleanup) — for tests involving several posts' media dirs
+func writePostMedia(t *testing.T, postId string, files ...string) {
+	t.Helper()
+	requireTempCwd(t)
+	dir := filepath.Join(deployDirName, mediaDirName, deployPostDirName, postId)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// writeSharedMedia creates fake media files under deploy/media/shared/ within the same temp dir
+func writeSharedMedia(t *testing.T, files ...string) {
+	t.Helper()
+	requireTempCwd(t)
+	dir := filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mediaUris(ms []media) []string {
+	uris := make([]string, 0, len(ms))
+	for _, m := range ms {
+		uris = append(uris, m.Uri)
+	}
+	return uris
+}
+
+// resolveSinglePostCollectionMedia runs resolveCollectionMedia over a single post
+// (for tests holding a `post` local that shadows the type name)
+func resolveSinglePostCollectionMedia(p post, config appConfig) post {
+	posts := []post{p}
+	resolveCollectionMedia(posts, config)
+	return posts[0]
+}
+
+func collRef(coll string, item string, refs ...string) postCollectionRef {
+	return postCollectionRef{Collection: coll, Item: item, MediaRefs: refs}
+}
+
+func TestResolveCollectionMediaViaRelatedPosts(t *testing.T) {
+	setupMediaCaptionFixture(t, "rel-post-3", []string{"c.jpg"})
+	writePostMedia(t, "rel-post-2", "b.jpg")
+	writePostMedia(t, "rel-post-1", "a.jpg")
+
+	// newest-first, as parsePosts returns them; only the newest post lists the images
+	posts := []post{
+		{Id: "rel-post-3", Collections: []postCollectionRef{collRef("Books", "Item 1", "a.jpg", "b.jpg", "c.jpg")}},
+		{Id: "rel-post-2", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+		{Id: "rel-post-1", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	for _, p := range posts {
+		if len(p.Warnings) != 0 {
+			t.Errorf("post %s: expected no warnings, got %v", p.Id, p.Warnings)
+		}
+	}
+	expected := []string{"/media/post/rel-post-1/a.jpg", "/media/post/rel-post-2/b.jpg", "/media/post/rel-post-3/c.jpg"}
+	if got := mediaUris(posts[0].Collections[0].Media); !equalStringSlices(got, expected) {
+		t.Errorf("expected newest post media %v (written order), got %v", expected, got)
+	}
+
+	// the aggregated item keeps the newest post's written order
+	colls := aggregateCollections(posts)
+	if len(colls) != 1 || len(colls[0].Items) != 1 {
+		t.Fatalf("expected a single collection with a single item, got %+v", colls)
+	}
+	if got := mediaUris(colls[0].Items[0].Media); !equalStringSlices(got, expected) {
+		t.Errorf("expected aggregated item media %v, got %v", expected, got)
+	}
+}
+
+func TestResolveCollectionMediaOwnAndSharedTakePriority(t *testing.T) {
+	setupMediaCaptionFixture(t, "own-post", []string{"x.jpg"})
+	writePostMedia(t, "other-post", "x.jpg", "y.jpg")
+	writeSharedMedia(t, "y.jpg")
+
+	posts := []post{
+		{Id: "own-post", Collections: []postCollectionRef{collRef("Books", "Item 1", "x.jpg", "y.jpg")}},
+		{Id: "other-post", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	expected := []string{"/media/post/own-post/x.jpg", "/media/shared/y.jpg"}
+	if got := mediaUris(posts[0].Collections[0].Media); !equalStringSlices(got, expected) {
+		t.Errorf("expected %v, got %v", expected, got)
+	}
+}
+
+func TestResolveCollectionMediaIgnoresUnrelatedPosts(t *testing.T) {
+	setupMediaCaptionFixture(t, "post-a", nil)
+	writePostMedia(t, "post-b", "z.jpg") // same item title, but a different collection
+	writePostMedia(t, "post-c", "z.jpg") // no collections at all
+
+	posts := []post{
+		{Id: "post-a", Collections: []postCollectionRef{collRef("Books", "Item 1", "z.jpg")}},
+		{Id: "post-b", Collections: []postCollectionRef{collRef("Games", "Item 1")}},
+		{Id: "post-c"},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	if got := posts[0].Collections[0].Media; len(got) != 0 {
+		t.Errorf("expected no media resolved via unrelated posts, got %v", mediaUris(got))
+	}
+	found := false
+	for _, w := range posts[0].Warnings {
+		if strings.Contains(w, "z.jpg") && strings.Contains(w, "unresolved") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected an unresolved image reference warning for z.jpg, got %v", posts[0].Warnings)
+	}
+}
+
+func TestResolveCollectionMediaExtensionlessViaRelatedPost(t *testing.T) {
+	setupMediaCaptionFixture(t, "post-1", nil)
+	writePostMedia(t, "post-2", "b.png")
+
+	posts := []post{
+		{Id: "post-1", Collections: []postCollectionRef{collRef("Books", "Item 1", "b")}},
+		{Id: "post-2", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	expected := []string{"/media/post/post-2/b.png"}
+	if got := mediaUris(posts[0].Collections[0].Media); !equalStringSlices(got, expected) {
+		t.Errorf("expected %v, got %v", expected, got)
+	}
+}
+
+func TestResolveCollectionMediaNonImageViaRelatedPostWarns(t *testing.T) {
+	setupMediaCaptionFixture(t, "post-1", nil)
+	writePostMedia(t, "post-2", "clip.mp4")
+
+	posts := []post{
+		{Id: "post-1", Collections: []postCollectionRef{collRef("Books", "Item 1", "clip.mp4")}},
+		{Id: "post-2", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	if got := posts[0].Collections[0].Media; len(got) != 0 {
+		t.Errorf("expected no media, got %v", mediaUris(got))
+	}
+	found := false
+	for _, w := range posts[0].Warnings {
+		if strings.Contains(w, "clip.mp4") && strings.Contains(w, "not an image") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected a not-an-image warning for clip.mp4, got %v", posts[0].Warnings)
+	}
+}
+
+// parsePosts wires the cross-post resolution in, for both fresh and cached posts
+func TestParsePostsResolvesCollectionMediaAcrossPosts(t *testing.T) {
+	resLoader := setupMediaCaptionFixture(t, "rel-post-3", []string{"c.jpg"})
+	writePostMedia(t, "rel-post-2", "b.jpg")
+	writePostMedia(t, "rel-post-1", "a.jpg")
+
+	requireTempCwd(t)
+	if err := os.MkdirAll(markdownPostsDirName, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writePost := func(id string, collections string) {
+		content := "---\ndate: 2026-01-01\ntitle: " + id + "\ncollections:\n  Books:\n    - " + collections + "\n---\n\nBody of " + id + "."
+		if err := os.WriteFile(filepath.Join(markdownPostsDirName, id+markdownFileExtension), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePost("rel-post-3", "Item 1: [a.jpg, b.jpg, c.jpg]")
+	writePost("rel-post-2", "Item 1")
+	writePost("rel-post-1", "Item 1")
+
+	expected := []string{"/media/post/rel-post-1/a.jpg", "/media/post/rel-post-2/b.jpg", "/media/post/rel-post-3/c.jpg"}
+	verify := func(label string, posts []post) {
+		t.Helper()
+		if len(posts) != 3 || posts[0].Id != "rel-post-3" {
+			t.Fatalf("%s: unexpected posts: %+v", label, posts)
+		}
+		if got := mediaUris(posts[0].Collections[0].Media); !equalStringSlices(got, expected) {
+			t.Errorf("%s: expected %v, got %v", label, expected, got)
+		}
+		for _, p := range posts {
+			if len(p.Warnings) != 0 {
+				t.Errorf("%s: post %s: expected no warnings, got %v", label, p.Id, p.Warnings)
+			}
+		}
+	}
+
+	config := defaultConfig()
+	verify("no cache", parsePosts(config, resLoader, nil, false))
+
+	for name := range postCacheData {
+		delete(postCacheData, name)
+	}
+	t.Cleanup(func() {
+		for name := range postCacheData {
+			delete(postCacheData, name)
+		}
+	})
+	verify("cache miss", parsePosts(config, resLoader, nil, true))
+	verify("cache hit", parsePosts(config, resLoader, nil, true))
 }

@@ -4,10 +4,85 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
 )
+
+// resolveCollectionMedia resolves the collection item image references (postCollectionRef.MediaRefs)
+// of all the posts into postCollectionRef.Media, appending warnings to the corresponding posts
+// for references that don't resolve to an existing image file.
+// It runs once all posts are parsed (see parsePosts), because a reference is looked up
+// (in this order) in the post's own media dir, the shared media dir, and then in the media dirs
+// of the other posts referencing the same collection item (in slice order, i.e. newest-first; the first match wins)
+// — so a post can list images that live in related posts' media dirs
+// without moving them to the shared dir; written order is preserved.
+// Resolved media carry the owning post's URI (or the shared one),
+// so aggregateCollections de-duplicates them against the same images declared by the owning posts themselves.
+// Posts restored from the parser cache share slice storage with the cache, so refs/warnings are cloned before writing.
+func resolveCollectionMedia(posts []post, config appConfig) {
+	itemKey := func(ref postCollectionRef) string {
+		return normalizeURIString(ref.Collection) + "/" + normalizeURIString(ref.Item)
+	}
+	postMediaDir := func(postId string) string {
+		return filepath.Join(deployDirName, mediaDirName, deployPostDirName, postId)
+	}
+	sharedDir := filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
+
+	// "<coll-uri>/<item-uri>" -> ids of the posts referencing the item (newest-first, distinct)
+	itemPosts := map[string][]string{}
+	for _, p := range posts {
+		for _, ref := range p.Collections {
+			key := itemKey(ref)
+			if !slices.Contains(itemPosts[key], p.Id) {
+				itemPosts[key] = append(itemPosts[key], p.Id)
+			}
+		}
+	}
+
+	for i := range posts {
+		p := &posts[i]
+		if len(p.Collections) == 0 {
+			continue
+		}
+		p.Collections = slices.Clone(p.Collections)
+		p.Warnings = slices.Clone(p.Warnings)
+		ownDir := postMediaDir(p.Id)
+		for j := range p.Collections {
+			ref := &p.Collections[j]
+			ref.Media = nil
+			for _, imageRef := range ref.MediaRefs {
+				ownerId := ""
+				if len(expandMediaFileName(imageRef, ownDir)) > 0 || len(expandMediaFileName(imageRef, sharedDir)) > 0 {
+					ownerId = p.Id
+				} else {
+					for _, relatedId := range itemPosts[itemKey(*ref)] {
+						if relatedId != p.Id && len(expandMediaFileName(imageRef, postMediaDir(relatedId))) > 0 {
+							ownerId = relatedId
+							break
+						}
+					}
+				}
+				if ownerId == "" {
+					p.Warnings = append(p.Warnings, fmt.Sprintf(
+						"collections: unresolved image reference \"%s\" (item \"%s\", collection \"%s\")",
+						imageRef, ref.Item, ref.Collection))
+					continue
+				}
+				for _, m := range parseMediaFileNames([]string{imageRef}, Post, ownerId, config, true, nil) {
+					if m.Type != Image {
+						p.Warnings = append(p.Warnings, fmt.Sprintf(
+							"collections: image reference \"%s\" is not an image (item \"%s\", collection \"%s\")",
+							imageRef, ref.Item, ref.Collection))
+						continue
+					}
+					ref.Media = append(ref.Media, m)
+				}
+			}
+		}
+	}
+}
 
 // aggregateCollections builds the aggregated collections model from parsed post frontmatter.
 // Posts are expected newest-first (the order parsePosts returns them in),
