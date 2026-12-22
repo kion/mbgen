@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/gorilla/websocket"
 	"io"
 	"net/http"
@@ -551,4 +552,142 @@ func TestDeployUpdatesContentErrors(t *testing.T) {
 	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nFixed")
 	requireErrorsContaining(t, generateSite(config))
 	requireErrorsContaining(t, currentContentErrors())
+}
+
+func TestWatchedPostMovedAway(t *testing.T) {
+	for _, target := range []string{"trash/a.md", "posts/a.txt"} {
+		t.Run(target, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                "---\ndate: 2026-01-01\n---\n\nFirst",
+				"posts/b.md":                "---\ndate: 2026-01-02\n---\n\nSecond",
+				"deploy/media/post/a/1.jpg": "fake",
+				"trash/other.md":            "",
+			})
+			config.useThumbs = false
+			regenerate(config, getResourceLoader(config))
+			watch := watchPosts(t, config)
+
+			renameFile("posts/a.md", target)
+			received := waitForWatcher(t, watch)
+			if len(received) != 1 || received[0].Id != "a" || received[0].Op != dirWatchOpDelete {
+				t.Errorf("the browser must be told once that the post is gone, got %+v", received)
+			}
+			requireFiles(t, []string{"deploy/post/a.html"}, false)
+			if home := readTestFile(t, "deploy/index.html"); strings.Contains(home, "First") || !strings.Contains(home, "Second") {
+				t.Error("the home page must only show the post that is still there")
+			}
+			requireFiles(t, []string{"deploy/media/post/a/1.jpg"}, true)
+
+			renameFile(target, "posts/a.md")
+			waitForWatcher(t, watch)
+			requireFiles(t, []string{"deploy/post/a.html", "deploy/media/post/a/1.jpg"}, true)
+			if !strings.Contains(readTestFile(t, "deploy/index.html"), "First") {
+				t.Error("the post must be back on the home page")
+			}
+		})
+	}
+}
+
+func TestWatchedPostDeleted(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                "---\ndate: 2026-01-01\n---\n\nFirst",
+		"deploy/media/post/a/1.jpg": "fake",
+	})
+	config.useThumbs = false
+	regenerate(config, getResourceLoader(config))
+	watch := watchPosts(t, config)
+
+	deleteFile("posts/a.md")
+	waitForWatcher(t, watch)
+
+	requireFiles(t, []string{"deploy/post/a.html", "deploy/media/post/a/1.jpg"}, false)
+}
+
+func TestWatchedImageMovedAway(t *testing.T) {
+	newTestSite(t, map[string]string{"media/post/a/1.jpg": "fake", "trash/other.jpg": ""})
+	events := make(chan dirWatchEvent, 10)
+	go watchDirForChanges("media", thumbImageFileExtensions, true, func(dwEvent dirWatchEvent) { events <- dwEvent })
+	time.Sleep(100 * time.Millisecond)
+
+	renameFile("media/post/a/1.jpg", "trash/1.jpg")
+
+	select {
+	case event := <-events:
+		if event.op != dirWatchOpDelete || filepath.Base(event.filePath) != "1.jpg" {
+			t.Errorf("unexpected event: %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Error("an image that is no longer there must be noticed")
+	}
+}
+
+func TestWatchedImageMovedToAnotherPost(t *testing.T) {
+	newTestSite(t, map[string]string{"media/post/a/1.jpg": "fake", "media/post/b/2.jpg": "fake"})
+	events := make(chan dirWatchEvent, 10)
+	go watchDirForChanges("media", thumbImageFileExtensions, true, func(dwEvent dirWatchEvent) { events <- dwEvent })
+	time.Sleep(100 * time.Millisecond)
+
+	renameFile("media/post/a/1.jpg", "media/post/b/1.jpg")
+
+	received := map[string]dirWatchOp{}
+	for range 2 {
+		select {
+		case event := <-events:
+			received[filepath.ToSlash(event.filePath)] = event.op
+		case <-time.After(time.Second):
+		}
+	}
+	if received["media/post/a/1.jpg"] != dirWatchOpDelete || received["media/post/b/1.jpg"] != dirWatchOpCreate {
+		t.Errorf("both posts must be updated, got %v", received)
+	}
+}
+
+func TestSimultaneousUpdates(t *testing.T) {
+	files := map[string]string{}
+	for i := range 30 {
+		files[fmt.Sprintf("posts/post-%02d.md", i)] = "---\ndate: 2026-01-01\n---\n\nText"
+	}
+	config := newTestSite(t, files)
+	config.useThumbs = false
+	regenerate(config, getResourceLoader(config))
+
+	post := func(i int) string { return fmt.Sprintf("post-%02d", i) }
+	watch := make(chan watchReloadData, 200)
+	updates := []func(i int){
+		func(i int) {
+			handleMdContentDirWatchEvent(dirWatchEvent{filePath: filepath.Join(markdownPostsDirName, post(i)+markdownFileExtension), op: dirWatchOpUpdate},
+				Post, post(i), config, getResourceLoader(config), watch)
+		},
+		func(i int) {
+			handleContentEntityMediaDirWatchEvent(dirWatchEvent{filePath: filepath.Join(deployDirName, mediaDirName, "post", post(29-i), "1.jpg"), op: dirWatchOpCreate},
+				Post, post(29-i), config, getResourceLoader(config), watch)
+		},
+		func(i int) {
+			handleSharedMediaDirWatchEvent(dirWatchEvent{filePath: filepath.Join(deployDirName, mediaDirName, sharedMediaDirName, "1.jpg"), op: dirWatchOpDelete},
+				config, getResourceLoader(config), watch)
+		},
+		func(i int) {
+			adminRequest(t, config, http.MethodPost, fmt.Sprintf("/admin-create?type=post&id=new-%02d", i), "")
+		},
+		func(i int) {
+			adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id="+post(i), "---\ndate: 2026-01-01\n---\n\nEdited")
+		},
+		func(i int) { adminRequest(t, config, http.MethodGet, "/admin-media?type=post&id="+post(i), "") },
+	}
+	for i := range 20 {
+		var wg sync.WaitGroup
+		for _, update := range updates {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				update(i)
+			}()
+		}
+		wg.Wait()
+	}
+
+	generateSite(config)
+	for i := range 20 {
+		requireFiles(t, []string{"deploy/post/new-" + fmt.Sprintf("%02d", i) + ".html"}, true)
+	}
 }

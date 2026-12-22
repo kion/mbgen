@@ -582,6 +582,8 @@ func _serve(config appConfig, commandArgs ...string) {
 }
 
 func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType contentEntityType, contentEntityId string, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
+	siteUpdateLock.Lock()
+	defer siteUpdateLock.Unlock()
 	if !isMarkdownFileName(filepath.Base(dwEvent.filePath)) {
 		return
 	}
@@ -621,7 +623,11 @@ func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType conte
 		}
 		// ==================================================
 	case dirWatchOpDelete:
-		sprintln(" - [watch] "+ceType+" markdown file deleted: ", dwEvent.filePath)
+		if dwEvent.movedAway {
+			sprintln(" - [watch] "+ceType+" markdown file moved away: ", dwEvent.filePath)
+		} else {
+			sprintln(" - [watch] "+ceType+" markdown file deleted: ", dwEvent.filePath)
+		}
 		// ==================================================
 		// delete the corresponding content file
 		// ==================================================
@@ -632,8 +638,12 @@ func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType conte
 		// delete the corresponding media directory
 		// ==================================================
 		mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
-		deleteIfExists(mediaDirPath)
-		sprintln(" - deleted media dir: " + mediaDirPath)
+		if !dwEvent.movedAway {
+			deleteIfExists(mediaDirPath)
+			sprintln(" - deleted media dir: " + mediaDirPath)
+		} else if dirExists(mediaDirPath) {
+			sprintln(" - media dir is kept: " + mediaDirPath)
+		}
 		// ==================================================
 	}
 	removeContentEntityFromCache(contentEntityType, contentEntityId+markdownFileExtension)
@@ -652,6 +662,8 @@ func regenerateAndNotify(config appConfig, resLoader resourceLoader, wChan chan 
 }
 
 func handleContentEntityMediaDirWatchEvent(dwEvent dirWatchEvent, contentEntityType contentEntityType, contentEntityId string, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
+	siteUpdateLock.Lock()
+	defer siteUpdateLock.Unlock()
 	ceType := strings.ToLower(contentEntityType.String())
 	var removedImageFileName *string
 	switch dwEvent.op {
@@ -697,6 +709,8 @@ func handleContentEntityMediaDirWatchEvent(dwEvent dirWatchEvent, contentEntityT
 }
 
 func handleSharedMediaDirWatchEvent(dwEvent dirWatchEvent, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
+	siteUpdateLock.Lock()
+	defer siteUpdateLock.Unlock()
 	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	var removedImageFileName *string

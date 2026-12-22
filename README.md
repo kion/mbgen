@@ -91,7 +91,7 @@ $ mbgen serve
 
 Then open the following address in a browser to preview your site:
 
-[http://localhost:8888/](http://localhost:8080/)
+[http://localhost:8888/](http://localhost:8888/)
 
 _(the default host and port values can be modified in the `config.yml`)_
 

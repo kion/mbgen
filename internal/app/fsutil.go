@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 func listFilesByExt(dir string, extensions ...string) ([]string, error) {
@@ -246,6 +247,11 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 		}
 	}
 
+	// moving a file away is reported the same way as the first half of renaming it or of saving it with some editors,
+	// so what it was only turns out a moment later
+	movedFiles := make(map[string]struct{})
+	movedFilesToCheck := make(chan string)
+
 	go func() {
 		if recursive {
 			println(" - watching dir for changes (recursive): " + dir + "\n")
@@ -273,13 +279,15 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 					switch {
 					case event.Op&fsnotify.Create == fsnotify.Create:
 						renamedFilePath := reflect.ValueOf(&event).Elem().FieldByName("renamedFrom").String()
+						movedFromAnotherDir := filepath.Dir(renamedFilePath) != filepath.Dir(filePath)
 						// many editors save by writing a temp file and giving it the name of the original one,
 						// which must not be taken for a renamed content file
-						if !slices.Contains(fileExt, strings.ToLower(filepath.Ext(renamedFilePath))) {
+						if movedFromAnotherDir || !slices.Contains(fileExt, strings.ToLower(filepath.Ext(renamedFilePath))) {
 							op = dirWatchOpCreate
 						} else {
 							originalFilePath = &renamedFilePath
 							op = dirWatchOpRename
+							delete(movedFiles, renamedFilePath)
 						}
 					case event.Op&fsnotify.Write == fsnotify.Write:
 						if slices.Contains(imageFileExtensions, fExt) || slices.Contains(videoFileExtensions, fExt) {
@@ -289,7 +297,11 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 					case event.Op&fsnotify.Remove == fsnotify.Remove:
 						op = dirWatchOpDelete
 					case event.Op&fsnotify.Rename == fsnotify.Rename:
-						// skip - a subsequent `create` event with a `renamedFrom` value will be triggered
+						// unless moved away, a subsequent `create` event with a `renamedFrom` value will be triggered
+						if fileMatch {
+							movedFiles[filePath] = struct{}{}
+							time.AfterFunc(movedFileCheckDelay, func() { movedFilesToCheck <- filePath })
+						}
 						continue
 					default:
 						// skip irrelevant events
@@ -300,6 +312,12 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 					} else if recursive && isDir && (op == dirWatchOpCreate || op == dirWatchOpRename) {
 						watchDir(filePath)
 					}
+				}
+			case filePath := <-movedFilesToCheck:
+				_, moved := movedFiles[filePath]
+				delete(movedFiles, filePath)
+				if moved && !fileExists(filePath) {
+					handler(dirWatchEvent{filePath: filePath, op: dirWatchOpDelete, movedAway: true})
 				}
 			case err, ok := <-watcher.Errors:
 				if !ok {

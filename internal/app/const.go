@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.6"
+	appVersion                                  = "2.0.7"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -110,6 +110,7 @@ const (
 	websocketProtocol                           = "ws://"
 	websocketPath                               = "/--ws--"
 	websocketPingPeriod                         = 60 * time.Second
+	movedFileCheckDelay                         = 200 * time.Millisecond
 	jsOpeningTag                                = "<script type='text/javascript'>"
 	jsClosingTag                                = "</script>"
 	styleOpeningTag                             = "<style>"

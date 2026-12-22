@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -307,7 +308,7 @@ func processOutput(pages []page, posts []post,
 	globalIncludes map[string]string,
 	themeIncludes map[string]string,
 	config appConfig) map[string]string {
-	resetTemplateState()
+	clearTemplateCaches()
 	output := make(map[string]string)
 	defaultThemeTemplatesDir := fmt.Sprintf("%s%c%s%c%s", "../../themes", os.PathSeparator, defaultThemeName, os.PathSeparator, "templates")
 	process(pages, posts,
@@ -1916,5 +1917,46 @@ func TestTemplateSyntaxInPostIsRenderedLiterally(t *testing.T) {
 		if !strings.Contains(output[file], expected) {
 			t.Errorf("%s: expected %q in the output, got %q", file, expected, output[file])
 		}
+	}
+}
+
+func TestProcessWritesNothingToDisk(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText of the post"})
+	resLoader := getResourceLoader(config)
+	pages, posts, _ := parseContent(config, resLoader, nil, false)
+
+	output := map[string]string{}
+	process(pages, posts, resLoader, func(outputFilePath string, data []byte) bool {
+		output[filepath.ToSlash(outputFilePath)] = string(data)
+		return true
+	})
+
+	if !strings.Contains(output["deploy/search.json"], "text of the post") {
+		t.Errorf("the search index must be passed on like any other file, got %q", output["deploy/search.json"])
+	}
+	if dirExists(deployDirName) {
+		t.Error("writing files is up to the output handler")
+	}
+}
+
+func TestIncludeChangesAreNoticed(t *testing.T) {
+	for name, update := range map[string]func(config appConfig) []string{
+		"saving a post": func(config appConfig) []string { return regenerate(config, getResourceLoader(config)) },
+		"deploying":     generateSite,
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":          "---\ndate: 2026-01-01\n---\n\nText",
+				"include/header.html": "Old menu",
+			})
+			requireErrorsContaining(t, regenerate(config, getResourceLoader(config)))
+
+			writeTestFile(t, "include/header.html", "New menu")
+			requireErrorsContaining(t, update(config))
+
+			if home := readTestFile(t, "deploy/index.html"); strings.Contains(home, "Old menu") || !strings.Contains(home, "New menu") {
+				t.Error("the current version of the include file must be used")
+			}
+		})
 	}
 }

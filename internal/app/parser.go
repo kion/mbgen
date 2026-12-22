@@ -21,7 +21,7 @@ import (
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 )
 
-var mainTemplateMarkup /* const */ string
+var mainTemplateMarkup string
 
 var markdown = /* const */ goldmark.New(
 	goldmark.WithExtensions(

@@ -46,6 +46,14 @@ var (
 	}
 )
 
+// clearTemplateCaches must precede every site update:
+// include files may change while the site is being served.
+func clearTemplateCaches() {
+	mainTemplateMarkup = ""
+	clear(templateCache)
+	clear(templateIncludeCache)
+}
+
 func compilePageTemplate(p page, resLoader resourceLoader) *template.Template {
 	pageTemplateMarkup, err := readTemplateFile(pageTemplateFileName, resLoader)
 	check(err)

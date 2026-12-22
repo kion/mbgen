@@ -587,6 +587,8 @@ type dirWatchEvent struct {
 	filePath         string
 	originalFilePath *string
 	op               dirWatchOp
+	// the file still exists somewhere else (e.g. in the trash), so it may come back
+	movedAway bool
 }
 
 type dirWatchHandler func(dwEvent dirWatchEvent)

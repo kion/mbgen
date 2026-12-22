@@ -102,7 +102,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 		})
 	}
 	if admin {
-		mux.HandleFunc("/admin-create", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-create", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodPost {
 				ceType := request.URL.Query().Get("type")
 				ceId := request.URL.Query().Get("id")
@@ -136,8 +136,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					}
 				}
 			}
-		})
-		mux.HandleFunc("/admin-edit", func(writer http.ResponseWriter, request *http.Request) {
+		}))
+		mux.HandleFunc("/admin-edit", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
 			ceType := request.URL.Query().Get("type")
 			ceId := request.URL.Query().Get("id")
 			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
@@ -167,8 +167,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				_, err = writer.Write(content)
 				check(err)
 			}
-		})
-		mux.HandleFunc("/admin-delete", func(writer http.ResponseWriter, request *http.Request) {
+		}))
+		mux.HandleFunc("/admin-delete", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
 			ceType := request.URL.Query().Get("type")
 			ceId := request.URL.Query().Get("id")
 			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
@@ -198,8 +198,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				http.Error(writer, "Not found: "+ceType+"/"+ceId, http.StatusNotFound)
 				return
 			}
-		})
-		mux.HandleFunc("/admin-media", func(writer http.ResponseWriter, request *http.Request) {
+		}))
+		mux.HandleFunc("/admin-media", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
 			typeParam := request.URL.Query().Get("type")
 			isShared := typeParam == sharedMediaDirName
 			var ceType contentEntityType
@@ -317,14 +317,20 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				}
 				regenerate(config, resLoader)
 			}
-		})
+		}))
 		mux.HandleFunc("/admin-deploy", func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodPost {
 				if config.deployPath == "" {
 					http.Error(writer, "Deploy path is not configured", http.StatusFailedDependency)
 					return
 				}
-				if errs := generateSite(config); len(errs) > 0 {
+				// only the generation is locked: the upload may take long
+				errs := func() []string {
+					siteUpdateLock.Lock()
+					defer siteUpdateLock.Unlock()
+					return generateSite(config)
+				}()
+				if len(errs) > 0 {
 					contentErrorResponse(writer, "content errors found", errs)
 					return
 				}
@@ -404,6 +410,15 @@ func handleOpenPage(writer http.ResponseWriter, request *http.Request, pages *op
 		} else {
 			sprintln(" - [ping] websocket message sent")
 		}
+	}
+}
+
+func oneAtATime(handler http.HandlerFunc) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		siteUpdateLock.Lock()
+		// deferred, because the server survives a panic in a handler, but would never respond again with the lock held
+		defer siteUpdateLock.Unlock()
+		handler(writer, request)
 	}
 }
 

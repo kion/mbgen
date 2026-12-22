@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 	"unicode"
@@ -53,7 +54,9 @@ func process(pages []page, posts []post,
 		searchIndexJson, err := json.Marshal(searchIndex)
 		check(err)
 		searchIndexOutputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, searchIndexFileName)
-		writeDataToFileIfChanged(searchIndexOutputFilePath, searchIndexJson)
+		if handleOutput != nil {
+			handleOutput(searchIndexOutputFilePath, searchIndexJson)
+		}
 		searchTemplate := compileSearchTemplate(resLoader)
 		outputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, searchPageFileName)
 		var searchContentBuffer bytes.Buffer
@@ -486,9 +489,14 @@ func collapseBlankLines(data []byte) []byte {
 	return []byte(out.String())
 }
 
+// siteUpdateLock must be held by everything that updates the site or uses the parser/template caches:
+// the server handles requests and file changes in parallel, and none of this is safe to run twice at a time.
+var siteUpdateLock sync.Mutex
+
 // generateSite does a full site generation, unless there are content errors:
 // these are returned with no pages written.
 func generateSite(config appConfig) []string {
+	clearTemplateCaches()
 	resLoader := getResourceLoader(config)
 	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, false)
 	lastContentErrors.Store(errs)
@@ -514,6 +522,7 @@ func generateSite(config appConfig) []string {
 // regenerate reflects content changes while the site is being served;
 // a content error must not stop the server, so the last good version of the site stays in place then.
 func regenerate(config appConfig, resLoader resourceLoader) []string {
+	clearTemplateCaches()
 	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, true)
 	reportContentErrors(errs)
 	if len(errs) > 0 {

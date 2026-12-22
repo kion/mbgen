@@ -51,3 +51,20 @@ func TestCleanupWithoutTarget(t *testing.T) {
 	requireFiles(t, kept, true)
 	requireFiles(t, removed, false)
 }
+
+func TestStatsWritesNothing(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nA"})
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("stats must not require the deploy dir to exist: %v", r)
+		}
+	}()
+
+	_stats(config)
+	createDir(deployDirName)
+	_stats(config)
+
+	if entries := readDirIfExists(deployDirName); len(entries) > 0 {
+		t.Errorf("stats must not write any files, got %v", entries)
+	}
+}

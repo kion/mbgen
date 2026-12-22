@@ -16,8 +16,8 @@ func newTestSite(t *testing.T, files map[string]string) appConfig {
 	t.Chdir(t.TempDir())
 	clear(pageCacheData)
 	clear(postCacheData)
-	resetTemplateState()
-	t.Cleanup(resetTemplateState)
+	clearTemplateCaches()
+	t.Cleanup(clearTemplateCaches)
 	for path, content := range files {
 		writeTestFile(t, path, content)
 	}
@@ -25,13 +25,6 @@ func newTestSite(t *testing.T, files map[string]string) appConfig {
 	config.siteName = testSiteName
 	config.theme = theme
 	return config
-}
-
-// templates are compiled once per run and cached globally, with the includes of whichever test came first
-func resetTemplateState() {
-	mainTemplateMarkup = ""
-	clear(templateCache)
-	clear(templateIncludeCache)
 }
 
 func writeTestFile(t *testing.T, path string, content string) {
