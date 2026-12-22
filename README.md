@@ -178,6 +178,7 @@ $ mbgen help [command]
 
 * Content files should be placed inside the
   `pages` and `posts` dirs and have the `.md` file extension
+  (any other files, as well as hidden ones, are ignored)
 * The `deploy` dir contains all the content
   (images/videos, static resources, generated static `.html` site pages, etc.)
   to be uploaded to the web hosting server
@@ -407,6 +408,16 @@ $ mbgen help [command]
         (typically a typo / invalid directive); `{...}` inside code (single/triple
         backticks) is ignored
       * each warning lists the source Markdown file and the offending directive
+    * _content errors_ — mistakes that prevent the site from being generated:
+      * invalid `date`/`time`, or a missing `date` when it's required for feed generation
+      * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
+      * content directive property without a value (e.g. `{media(x):1.jpg}`)
+      * meta collection conflicts, or a `homePage` that doesn't exist
+      * the `generate` command lists all the errors along with the corresponding files,
+        and doesn't generate anything until these are fixed
+      * when running `mbgen serve` with the `--admin` or `--watch-reload` flag,
+        the last good version of the site is served until the errors are fixed,
+        and the errors are displayed in the browser as well as in the terminal
   * Custom/additional resources can be integrated on the global and/or theme level
     by placing a `head.html` file inside the `include` dir (for global level includes)
     and/or the `include/<theme-name>` dir (for theme level includes)

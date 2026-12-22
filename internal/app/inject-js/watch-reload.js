@@ -35,12 +35,21 @@ function initWebSocket() {
             return;
         }
         console.log(' - [reload] websocket message received: ' + evt.data);
+        const msg = JSON.parse(evt.data);
         const uri = location.pathname;
+        if (msg.reload) {
+            const gone = (msg.op === 'delete' || msg.op === 'rename') && uri === '/' + msg.type + '/' + msg.id + '.html';
+            if (gone) {
+                location.href = '/';
+            } else {
+                location.reload();
+            }
+            return;
+        }
         const home = uri === '/' || uri === '/index.html';
         const archive = !home && uri === '/archive/';
         const tags = !home && !archive && uri === '/tags/';
         if (!archive && !tags) {
-            const msg = JSON.parse(evt.data);
             if (!msg.type || !msg.id) { // shared media change
                 location.reload();
             } else {

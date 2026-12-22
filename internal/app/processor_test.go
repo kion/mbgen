@@ -307,6 +307,7 @@ func processOutput(pages []page, posts []post,
 	globalIncludes map[string]string,
 	themeIncludes map[string]string,
 	config appConfig) map[string]string {
+	resetTemplateState()
 	output := make(map[string]string)
 	defaultThemeTemplatesDir := fmt.Sprintf("%s%c%s%c%s", "../../themes", os.PathSeparator, defaultThemeName, os.PathSeparator, "templates")
 	process(pages, posts,
@@ -1808,5 +1809,112 @@ func TestPageHeaderRendering(t *testing.T) {
 	}
 	if strings.Contains(titleLessFile, `<header class="title">`) {
 		t.Error("title-less page must not render an (empty) title header")
+	}
+}
+
+func TestPageHeadIncludeOnlyAppliesToItsOwnPage(t *testing.T) {
+	pages := []page{
+		{Id: "head-page-a", Title: "A", Body: "A body"},
+		{Id: "head-page-b", Title: "B", Body: "B body"},
+		{Id: "head-page-c", Title: "C", Body: "C body"},
+	}
+	posts := []post{{
+		Id:    "head-post",
+		Title: "Head Post",
+		Date:  civil.Date{Year: 2026, Month: 1, Day: 2},
+		Tags:  []string{"tag1"},
+	}}
+	includeMarker := func(pageId string) string { return "[HEAD FOR " + pageId + "]" }
+	includes := map[string]string{
+		pageHeadIncludePrefix + "head-page-a" + contentFileExtension: includeMarker("head-page-a"),
+		pageHeadIncludePrefix + "head-page-b" + contentFileExtension: includeMarker("head-page-b"),
+	}
+	config := defaultConfig()
+	config.enableSearch = false
+
+	output := processOutput(pages, posts, includes, nil, config)
+
+	expectedMarkers := map[string][]string{
+		"deploy/page/head-page-a.html": {includeMarker("head-page-a")},
+		"deploy/page/head-page-b.html": {includeMarker("head-page-b")},
+		"deploy/page/head-page-c.html": nil,
+		"deploy/post/head-post.html":   nil,
+		"deploy/archive/index.html":    nil,
+		"deploy/tags/index.html":       nil,
+	}
+	markerRegexp := regexp.MustCompile(`\[HEAD FOR [\w-]+]`)
+	for file, expected := range expectedMarkers {
+		content, ok := output[file]
+		if !ok {
+			t.Errorf("missing expected output file: %s", file)
+			continue
+		}
+		if got := markerRegexp.FindAllString(content, -1); !slices.Equal(got, expected) {
+			t.Errorf("%s: expected page-head includes %v, got %v", file, expected, got)
+		}
+	}
+}
+
+func TestGenerateSiteWritesNothingUntilContentMistakesAreFixed(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/good.md": "---\ndate: 2026-01-01\ntitle: Good\n---\n\nGood body",
+		"posts/bad.md":  "---\ndate: 2026-13-45\ntitle: Bad\n---\n\nBad body",
+	})
+
+	requireErrorsContaining(t, generateSite(config), `bad.md: invalid date "2026-13-45"`)
+	if dirExists(deployDirName) {
+		t.Error("nothing must be written while there are content errors")
+	}
+
+	writeTestFile(t, "posts/bad.md", "---\ndate: 2026-01-02\ntitle: Bad\n---\n\nFixed body")
+	requireErrorsContaining(t, generateSite(config))
+	if !strings.Contains(readTestFile(t, "deploy/index.html"), "Fixed body") {
+		t.Error("the site must be generated once the mistakes are fixed")
+	}
+}
+
+func TestRegenerateKeepsLastGoodVersionAndRecovers(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": "---\ndate: 2026-01-01\n---\n\nFirst A",
+		"posts/b.md": "---\ndate: 2026-01-02\n---\n\nFirst B",
+	})
+	resLoader := getResourceLoader(config)
+	requireErrorsContaining(t, regenerate(config, resLoader))
+
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-13-45\n---\n\nSecond version of A")
+	writeTestFile(t, "posts/b.md", "---\ndate: 2026-01-02\n---\n\nSecond version of B")
+	requireErrorsContaining(t, regenerate(config, resLoader), "a.md: invalid date")
+	if !strings.Contains(readTestFile(t, "deploy/post/b.html"), "First B") {
+		t.Error("the last good version must stay in place while there are content errors")
+	}
+	requireErrorsContaining(t, currentContentErrors(), "a.md: invalid date")
+
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nThird version of A")
+	requireErrorsContaining(t, regenerate(config, resLoader))
+	// b.md was parsed (and cached) by the failed run, but its page was not written then
+	if !strings.Contains(readTestFile(t, "deploy/post/b.html"), "Second version of B") {
+		t.Error("changes made while there were content errors must not get lost")
+	}
+	requireErrorsContaining(t, currentContentErrors())
+}
+
+func TestTemplateSyntaxInPostIsRenderedLiterally(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("template syntax in content must not panic: %v", r)
+		}
+	}()
+	config := defaultConfig()
+	config.enableSearch = false
+	body := "<code>{{ foo }}</code> <code>{{{ .Title }}}</code> <code>{{@ nope.html @}}</code> {{# post-snippet.html #}}"
+	posts := []post{{Id: "syntax-post", Title: "T", Body: body, Tags: []string{"tag1"}, Date: civil.Date{Year: 2026, Month: 1, Day: 1}}}
+
+	output := processOutput(nil, posts, map[string]string{"post-snippet.html": "[SNIPPET]"}, nil, config)
+
+	expected := "<code>{{ foo }}</code> <code>{{{ .Title }}}</code> <code>{{@ nope.html @}}</code> [SNIPPET]"
+	for _, file := range []string{"deploy/index.html", "deploy/post/syntax-post.html", "deploy/tags/tag1/index.html", "deploy/archive/2026-01/index.html"} {
+		if !strings.Contains(output[file], expected) {
+			t.Errorf("%s: expected %q in the output, got %q", file, expected, output[file])
+		}
 	}
 }

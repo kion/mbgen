@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.5"
+	appVersion                                  = "2.0.6"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -95,11 +95,6 @@ const (
 	commandInspectOptionFix                     = "--fix"
 	commandCleanupTargetContent                 = "content"
 	commandCleanupTargetThumbs                  = "thumbs"
-	commandCleanupTargetTags                    = "tags"
-	commandCleanupTargetTagIndex                = "tag-index"
-	commandCleanupTargetCollections             = "collections"
-	commandCleanupTargetCollectionIndex         = "collection-index"
-	commandCleanupTargetArchive                 = "archive"
 	commandCleanupTargetSearch                  = "search"
 	commandCleanupTargetMedia                   = "media"
 	commandCleanupOptionDryRun                  = "--dry-run"
@@ -124,7 +119,8 @@ const (
 	mainOpeningTag                              = "<main>"
 	mainClosingTag                              = "</main>"
 	deployCommandAvailablePlaceholder           = ":@@@:deploy-command-available:@@@:"
-	errPostDateMissing                          = "post '%s' is missing a date, which is required for feed generation"
+	errPostDateMissing                          = "missing date, which is required for feed generation"
+	invalidDateErrorPrefix                      = "invalid date "
 )
 
 var (
@@ -137,6 +133,7 @@ var (
 	contentDirectivePlaceholderRegexp    = /* const */ regexp.MustCompile(`{.*}`)
 	whitespacePlaceholderRegexp          = /* const */ regexp.MustCompile(`\s+`)
 	includeTemplateFilePlaceholderRegexp = /* const */ regexp.MustCompile(`{{@\s*([\w-_]+\.html)\s*@}}`)
+	listPageFileNameRegexp               = /* const */ regexp.MustCompile(`^(index|\d+)\.html$`)
 	includeContentFilePlaceholderRegexp  = /* const */ regexp.MustCompile(`{{#\s*([\w-_]+\.html)\s*#}}`)
 	tagAutoLinkPlaceholderRegexp         = /* const */ regexp.MustCompile(`\[([^\]]+)\]\(\{%\s*tag\s*%\}\)`)
 	tagLinkPlaceholderRegexp             = /* const */ regexp.MustCompile(`{%\s*tag\s*:\s*([\w\s-]+)\s*%}`)
@@ -177,6 +174,9 @@ var adminJS string
 
 //go:embed inject-js/watch-reload.js
 var watchReloadJS string
+
+//go:embed inject-js/content-errors.js
+var contentErrorsJS string
 
 //go:embed inject-js/search.js
 var searchJS string

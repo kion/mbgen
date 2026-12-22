@@ -345,6 +345,7 @@ type page struct {
 	CollectionRefs []string // normalized URIs of collections embedded via `{collection:...}` directives (deduplicated)
 	SearchData     searchData
 	Warnings       []string // content-directive warnings (malformed captions, unparsed directives)
+	Errors         []string // content mistakes that prevent the site from being generated
 	skipProcessing bool
 }
 
@@ -413,6 +414,7 @@ type post struct {
 	MetaCollections []string // referenced meta collection titles (raw, from the `meta-collections` frontmatter key)
 	SearchData      searchData
 	Warnings        []string // content-directive warnings (malformed captions, unparsed directives)
+	Errors          []string // content mistakes that prevent the site from being generated
 	skipProcessing  bool
 	// site-wide "<collection-uri>/<item-uri>" -> distinct referencing post count,
 	// populated during processing (from the aggregated collections model) for footer rendering
@@ -563,6 +565,9 @@ type watchReloadData struct {
 	Type *contentEntityType `json:"type,omitempty"`
 	Id   string             `json:"id,omitempty"`
 	Op   dirWatchOp         `json:"op"`
+	// changes made while there were content errors are not limited to a single entry,
+	// so it takes a full reload to show them
+	Reload bool `json:"reload,omitempty"`
 }
 
 type processorOutputHandler func(outputFilePath string, data []byte) bool

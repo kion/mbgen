@@ -1,0 +1,554 @@
+package app
+
+import (
+	"encoding/json"
+	"github.com/gorilla/websocket"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const badDatePost = "---\ndate: 2026-13-45\n---\n\nBad"
+
+func adminRequest(t *testing.T, config appConfig, method string, url string, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s %s must not panic: %v", method, url, r)
+		}
+	}()
+	recorder := httptest.NewRecorder()
+	newServeMux("localhost:0", true, nil, config, getResourceLoader(config)).
+		ServeHTTP(recorder, httptest.NewRequest(method, url, strings.NewReader(body)))
+	return recorder
+}
+
+func requireResponse(t *testing.T, r *httptest.ResponseRecorder, status int, bodyPart string) {
+	t.Helper()
+	if r.Code != status || !strings.Contains(r.Body.String(), bodyPart) {
+		t.Fatalf("expected HTTP %d containing %q, got HTTP %d: %q", status, bodyPart, r.Code, r.Body.String())
+	}
+}
+
+func TestAdminEditReportsContentMistake(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nGood"})
+	regenerate(config, getResourceLoader(config))
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=a", badDatePost),
+		http.StatusUnprocessableEntity, `invalid date "2026-13-45"`)
+	if readTestFile(t, "posts/a.md") != badDatePost {
+		t.Error("the text must be saved, so it is not lost")
+	}
+	requireErrorsContaining(t, currentContentErrors(), "a.md: invalid date")
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=a", "---\ndate: 2026-01-02\n---\n\nFixed now"),
+		http.StatusOK, "Fixed now")
+}
+
+func TestAdminEditHomePage(t *testing.T) {
+	config := newTestSite(t, map[string]string{"pages/home.md": "---\ntitle: Home\n---\n\nHello"})
+	config.homePage = "home"
+	regenerate(config, getResourceLoader(config))
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=page&id=home", "---\ntitle: Home\n---\n\nHello again"),
+		http.StatusOK, "Hello again")
+}
+
+func TestAdminCreateIsRolledBackWhileThereAreContentErrors(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": badDatePost})
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-create?type=post&id=b", ""),
+		http.StatusUnprocessableEntity, "a.md: invalid date")
+	if fileExists("posts/b.md") {
+		t.Error("a post reported as not created must not be left behind")
+	}
+}
+
+func TestAdminDeleteWorksWhileThereAreContentErrors(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                badDatePost,
+		"posts/b.md":                "---\ndate: 2026-01-01\n---\n\nB",
+		"deploy/post/b.html":        "B",
+		"deploy/media/post/b/1.jpg": "fake",
+	})
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=post&id=b", ""),
+		http.StatusUnprocessableEntity, "a.md: invalid date")
+	for _, path := range []string{"posts/b.md", "deploy/post/b.html", "deploy/media/post/b"} {
+		if pathExists(path) {
+			t.Errorf("%s must be deleted", path)
+		}
+	}
+}
+
+func TestAdminDeployIsRefusedWhileThereAreContentErrors(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": badDatePost, "deploy/index.html": "last good version"})
+	config.deployPath = "www"
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-deploy", ""),
+		http.StatusUnprocessableEntity, "a.md: invalid date")
+	if pathExists("www") {
+		t.Error("nothing must be deployed while there are content errors")
+	}
+}
+
+func TestWatchedRenameOfPostWithoutMedia(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/new.md": "---\ndate: 2026-01-01\n---\n\nRenamed", "deploy/post/old.html": "Renamed"})
+	watch := make(chan watchReloadData, 1)
+	original := "posts/old.md"
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("renaming a post without media must not panic: %v", r)
+		}
+	}()
+
+	handleMdContentDirWatchEvent(dirWatchEvent{filePath: "posts/new.md", originalFilePath: &original, op: dirWatchOpRename},
+		Post, "new", config, getResourceLoader(config), watch)
+
+	if fileExists("deploy/post/old.html") || !fileExists("deploy/post/new.html") {
+		t.Error("the generated page must follow the rename")
+	}
+}
+
+func TestWatchedContentMistakeReloadsTheBrowser(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": badDatePost})
+	watch := make(chan watchReloadData, 1)
+	update := func() watchReloadData {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("a content mistake must not panic: %v", r)
+			}
+		}()
+		handleMdContentDirWatchEvent(dirWatchEvent{filePath: "posts/a.md", op: dirWatchOpUpdate}, Post, "a", config, getResourceLoader(config), watch)
+		return <-watch
+	}
+
+	if !update().Reload {
+		t.Error("the browser must reload to show the error")
+	}
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nFixed")
+	if !update().Reload {
+		t.Error("the browser must reload to hide the error once it is fixed")
+	}
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nRegular change")
+	if update().Reload {
+		t.Error("a regular change must keep updating the entry in place")
+	}
+}
+
+// starts the real file watcher with the regular handler, as `serve --watch-reload` does
+func watchPosts(t *testing.T, config appConfig) chan watchReloadData {
+	t.Helper()
+	// a failure in here must not take the whole test run down
+	failure := make(chan any, 1)
+	watch := make(chan watchReloadData, 20)
+	// the watcher can't be stopped, and its paths are relative, so it would interfere with the tests that follow
+	var handling sync.Mutex
+	done := false
+	go watchDirForChanges(markdownPostsDirName, []string{markdownFileExtension}, false, func(dwEvent dirWatchEvent) {
+		handling.Lock()
+		defer handling.Unlock()
+		if done {
+			return
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				failure <- r
+			}
+		}()
+		id := strings.TrimSuffix(filepath.Base(dwEvent.filePath), filepath.Ext(dwEvent.filePath))
+		handleMdContentDirWatchEvent(dwEvent, Post, id, config, getResourceLoader(config), watch)
+	})
+	time.Sleep(100 * time.Millisecond)
+	t.Cleanup(func() {
+		handling.Lock()
+		done = true
+		handling.Unlock()
+		select {
+		case r := <-failure:
+			t.Errorf("the watcher must not panic: %v", r)
+		default:
+		}
+	})
+	return watch
+}
+
+func waitForWatcher(t *testing.T, watch chan watchReloadData) []watchReloadData {
+	t.Helper()
+	var received []watchReloadData
+	for {
+		select {
+		case data := <-watch:
+			received = append(received, data)
+		case <-time.After(300 * time.Millisecond):
+			return received
+		}
+	}
+}
+
+func TestWatchedSaveByEditor(t *testing.T) {
+	write := func(t *testing.T, path string, content string) { writeTestFile(t, path, content) }
+	editors := map[string]func(t *testing.T, content string){
+		"in place": func(t *testing.T, content string) { write(t, "posts/a.md", content) },
+		"temp file with a suffix, old file moved away": func(t *testing.T, content string) {
+			write(t, "posts/a.md___tmp___", content)
+			renameFile("posts/a.md", "posts/a.md___old___")
+			renameFile("posts/a.md___tmp___", "posts/a.md")
+			deleteFile("posts/a.md___old___")
+		},
+		"temp file with another name": func(t *testing.T, content string) {
+			write(t, "posts/.stream-ABC123", content)
+			renameFile("posts/.stream-ABC123", "posts/a.md")
+		},
+		"temp file with one more extension": func(t *testing.T, content string) {
+			write(t, "posts/a.md.XyZ123", content)
+			renameFile("posts/a.md.XyZ123", "posts/a.md")
+		},
+		"lock file": func(t *testing.T, content string) {
+			if err := os.Symlink("user@host.123", "posts/.#a.md"); err != nil {
+				t.Skip("symlinks are not supported: ", err)
+			}
+			write(t, "posts/a.md", content)
+			deleteFile("posts/.#a.md")
+		},
+		"backup file that stays": func(t *testing.T, content string) {
+			renameFile("posts/a.md", "posts/a.md~")
+			write(t, "posts/a.md", content)
+		},
+		"backup file": func(t *testing.T, content string) {
+			renameFile("posts/a.md", "posts/a.md~")
+			write(t, "posts/a.md", content)
+			deleteFile("posts/a.md~")
+		},
+	}
+	for name, save := range editors {
+		t.Run(name, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                "---\ndate: 2026-01-01\n---\n\nFirst",
+				"deploy/media/post/a/1.jpg": "fake",
+			})
+			config.useThumbs = false
+			regenerate(config, getResourceLoader(config))
+			watch := watchPosts(t, config)
+
+			save(t, badDatePost)
+			waitForWatcher(t, watch)
+			requireErrorsContaining(t, currentContentErrors(), "a.md: invalid date")
+			if !fileExists("deploy/post/a.html") || !strings.Contains(readTestFile(t, "deploy/post/a.html"), "First") {
+				t.Error("the last good version of the post must stay in place")
+			}
+
+			save(t, "---\ndate: 2026-01-01\n---\n\nSecond")
+			received := waitForWatcher(t, watch)
+			if len(currentContentErrors()) > 0 || !strings.Contains(readTestFile(t, "deploy/post/a.html"), "Second") {
+				t.Error("the fixed post must be generated, with no error left")
+			}
+			if len(received) == 0 {
+				t.Error("the browser must be notified")
+			}
+			for _, data := range received {
+				if data.Id != "a" || data.Op != dirWatchOpUpdate {
+					t.Errorf("saving a post is just an update of that post, got %+v", data)
+				}
+			}
+			if home := readTestFile(t, "deploy/index.html"); strings.Contains(home, "First") || strings.Count(home, "Second") != 1 {
+				t.Error("the home page must show the saved version, once")
+			}
+			requireFiles(t, []string{"deploy/media/post/a/1.jpg"}, true)
+		})
+	}
+}
+
+func TestWatchedRenameKeepsMediaOfBothPosts(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/old.md":                "---\ndate: 2026-01-01\n---\n\nText",
+		"deploy/media/post/old/1.jpg": "of the renamed post",
+		"deploy/media/post/new/2.jpg": "put in place earlier",
+	})
+	config.useThumbs = false
+	regenerate(config, getResourceLoader(config))
+	watch := watchPosts(t, config)
+
+	renameFile("posts/old.md", "posts/new.md")
+	waitForWatcher(t, watch)
+
+	requireFiles(t, []string{"deploy/post/new.html", "deploy/media/post/old/1.jpg", "deploy/media/post/new/2.jpg"}, true)
+	requireFiles(t, []string{"deploy/post/old.html"}, false)
+}
+
+func TestWatchedRenameMovesMedia(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/old.md":                "---\ndate: 2026-01-01\n---\n\nText",
+		"deploy/media/post/old/1.jpg": "fake",
+	})
+	config.useThumbs = false
+	regenerate(config, getResourceLoader(config))
+	watch := watchPosts(t, config)
+
+	renameFile("posts/old.md", "posts/new.md")
+	waitForWatcher(t, watch)
+
+	requireFiles(t, []string{"deploy/post/new.html", "deploy/media/post/new/1.jpg"}, true)
+	requireFiles(t, []string{"deploy/post/old.html", "deploy/media/post/old/1.jpg"}, false)
+}
+
+func TestWatchingMissingDir(t *testing.T) {
+	newTestSite(t, nil)
+	failure := make(chan any, 1)
+	events := make(chan dirWatchEvent, 10)
+	dir := filepath.Join(deployDirName, mediaDirName)
+	go func() {
+		defer func() { failure <- recover() }()
+		watchDirForChanges(dir, thumbImageFileExtensions, true, func(dwEvent dirWatchEvent) { events <- dwEvent })
+	}()
+	select {
+	case r := <-failure:
+		t.Fatalf("the dir must not be required: %v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	createDirIfNotExists(filepath.Join(dir, "post", "a"))
+	time.Sleep(100 * time.Millisecond)
+	writeTestFile(t, filepath.Join(dir, "post", "a", "1.jpg"), "fake")
+
+	select {
+	case event := <-events:
+		if event.op != dirWatchOpCreate || filepath.Base(event.filePath) != "1.jpg" {
+			t.Errorf("unexpected event: %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Error("the first media file must be noticed")
+	}
+}
+
+func openPage(t *testing.T, server *httptest.Server) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+websocketPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	// the handler starts listening for changes right after the handshake
+	time.Sleep(50 * time.Millisecond)
+	return conn
+}
+
+func requireMessage(t *testing.T, conn *websocket.Conn, id string) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var data watchReloadData
+	if err := conn.ReadJSON(&data); err != nil {
+		t.Fatalf("the page must be notified about %s: %v", id, err)
+	}
+	if data.Id != id {
+		t.Fatalf("expected a message about %s, got %+v", id, data)
+	}
+}
+
+func notifyPages(t *testing.T, watch chan watchReloadData, id string) {
+	t.Helper()
+	select {
+	case watch <- watchReloadData{Id: id, Op: dirWatchOpUpdate}:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("the watcher must not get stuck on %s", id)
+	}
+}
+
+func watchReloadTestServer(t *testing.T) (*httptest.Server, chan watchReloadData) {
+	t.Helper()
+	config := newTestSite(t, nil)
+	watch := make(chan watchReloadData)
+	server := httptest.NewServer(newServeMux("localhost:0", false, watch, config, getResourceLoader(config)))
+	t.Cleanup(server.Close)
+	return server, watch
+}
+
+func TestReloadedPageIsNotified(t *testing.T) {
+	server, watch := watchReloadTestServer(t)
+	page := openPage(t, server)
+	for _, id := range []string{"first", "second", "third"} {
+		notifyPages(t, watch, id)
+		requireMessage(t, page, id)
+		// this is what a browser does when it reloads the page
+		page.Close()
+		page = openPage(t, server)
+	}
+}
+
+func TestAllOpenPagesAreNotified(t *testing.T) {
+	server, watch := watchReloadTestServer(t)
+	pages := []*websocket.Conn{openPage(t, server), openPage(t, server), openPage(t, server)}
+	for _, id := range []string{"first", "second"} {
+		notifyPages(t, watch, id)
+		for _, page := range pages {
+			requireMessage(t, page, id)
+		}
+	}
+}
+
+func TestWatcherDoesNotWaitForBrowser(t *testing.T) {
+	_, watch := watchReloadTestServer(t)
+	notifyPages(t, watch, "first")
+	notifyPages(t, watch, "second")
+}
+
+func servedPageVersion(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	response, err := http.Get(server.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(regexp.QuoteMeta(websocketPath) + `\?version=(\w+)`).FindSubmatch(body)
+	if match == nil {
+		t.Fatal("the served page must know its version")
+	}
+	return string(match[1])
+}
+
+func openPageVersion(t *testing.T, server *httptest.Server, version string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+websocketPath+"?version="+version, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func reloadsRightAway(t *testing.T, conn *websocket.Conn) bool {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var data watchReloadData
+	return conn.ReadJSON(&data) == nil && data.Reload
+}
+
+func TestPageThatMissedChangeIsReloaded(t *testing.T) {
+	server, watch := watchReloadTestServer(t)
+	writeTestFile(t, "deploy/index.html", "<html><head></head><body><main></main></body></html>")
+
+	version := servedPageVersion(t, server)
+	if reloadsRightAway(t, openPageVersion(t, server, version)) {
+		t.Error("an up to date page must not be reloaded")
+	}
+
+	notifyPages(t, watch, "changed while the page was loading")
+	time.Sleep(50 * time.Millisecond)
+	if !reloadsRightAway(t, openPageVersion(t, server, version)) {
+		t.Error("a page that missed a change must be reloaded")
+	}
+	if reloadsRightAway(t, openPageVersion(t, server, servedPageVersion(t, server))) {
+		t.Error("the page must be up to date after it was reloaded")
+	}
+}
+
+func TestPageOpenedBeforeRestartIsReloaded(t *testing.T) {
+	server, _ := watchReloadTestServer(t)
+	writeTestFile(t, "deploy/index.html", "<html><head></head><body><main></main></body></html>")
+	version := servedPageVersion(t, server)
+
+	restarted, _ := watchReloadTestServer(t)
+	if !reloadsRightAway(t, openPageVersion(t, restarted, version)) {
+		t.Error("changes made while the server was down must be shown")
+	}
+}
+
+func servedContentErrors(t *testing.T, mux *http.ServeMux) []string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/content-errors", nil))
+	var errs []string
+	if err := json.Unmarshal(recorder.Body.Bytes(), &errs); err != nil || errs == nil {
+		t.Fatalf("expected a JSON list of errors, got HTTP %d: %q", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Error("going back in the browser must not show old errors")
+	}
+	return errs
+}
+
+func TestContentErrorsAreServedAsData(t *testing.T) {
+	for mode, admin := range map[string]bool{"admin": true, "watch-reload": false} {
+		t.Run(mode, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":        badDatePost,
+				"deploy/index.html": "<html><head></head><body><main></main></body></html>",
+			})
+			var watch chan watchReloadData
+			if !admin {
+				watch = make(chan watchReloadData)
+				defer close(watch)
+			}
+			mux := newServeMux("localhost:0", admin, watch, config, getResourceLoader(config))
+
+			regenerate(config, getResourceLoader(config))
+			requireErrorsContaining(t, servedContentErrors(t, mux), "a.md: invalid date")
+			page := httptest.NewRecorder()
+			mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/", nil))
+			if strings.Contains(page.Body.String(), "invalid date") {
+				t.Error("showing the errors is up to the injected scripts")
+			}
+
+			writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nFixed")
+			regenerate(config, getResourceLoader(config))
+			requireErrorsContaining(t, servedContentErrors(t, mux))
+		})
+	}
+}
+
+func TestContentErrorScriptIsInjectedOnce(t *testing.T) {
+	config := newTestSite(t, map[string]string{"deploy/index.html": "<html><head></head><body><main></main></body></html>"})
+	watch := make(chan watchReloadData)
+	defer close(watch)
+	for name, js := range map[string]string{"admin.js": adminJS, "watch-reload.js": watchReloadJS} {
+		if strings.Contains(js, "function renderContentErrorBar(") {
+			t.Errorf("%s must not have its own copy of the error bar code", name)
+		}
+	}
+	for _, mode := range []struct {
+		name     string
+		admin    bool
+		watch    chan watchReloadData
+		expected int
+	}{
+		{"admin", true, nil, 1},
+		{"watch-reload", false, watch, 1},
+		{"no flags", false, nil, 0},
+	} {
+		page := httptest.NewRecorder()
+		newServeMux("localhost:0", mode.admin, mode.watch, config, getResourceLoader(config)).
+			ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/", nil))
+		if cnt := strings.Count(page.Body.String(), "function renderContentErrorBar("); cnt != mode.expected {
+			t.Errorf("%s: expected the error bar code %d time(s), got %d", mode.name, mode.expected, cnt)
+		}
+	}
+}
+
+func TestDeployUpdatesContentErrors(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": badDatePost})
+	config.deployPath = "www"
+
+	adminRequest(t, config, http.MethodPost, "/admin-deploy", "")
+	requireErrorsContaining(t, currentContentErrors(), "a.md: invalid date")
+
+	// fixed in an external editor, so there was no save in admin
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nFixed")
+	requireErrorsContaining(t, generateSite(config))
+	requireErrorsContaining(t, currentContentErrors())
+}

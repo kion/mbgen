@@ -982,6 +982,33 @@ header .links a.admin-link {
     font-size: 1.2rem;
 }
 
+#content-error-bar {
+    /* not fixed, so that it never covers the end of the page or the shared media buttons */
+    position: sticky;
+    bottom: 0;
+    z-index: 1000;
+    flex-shrink: 0;
+    max-height: 40vh;
+    overflow: auto;
+    margin-top: 1em;
+    padding: 1em;
+    border-radius: 4px 4px 0 0;
+    background-color: #7a1f1f;
+    color: #fff;
+    font-family: SourceCodePro, monospace;
+}
+
+#content-error-bar ul {
+    margin: 0;
+    padding-left: 3ch;
+    list-style-type: '- ';
+}
+
+#content-error-bar li {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* Markdown Editor Dark Mode */
 
 .EasyMDEContainer .CodeMirror {

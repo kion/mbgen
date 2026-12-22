@@ -1527,3 +1527,70 @@ func testResLoader() resourceLoader {
 		},
 	}
 }
+
+func TestNumericTagIsReadAsText(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a numeric tag must not panic: %v", r)
+		}
+	}()
+	p := parsePost("sample", "---\ntags:\n  - 2026\n  - TagA\n---\n\nBody", defaultConfig(), testResLoader())
+	if !slices.Equal(p.Tags, []string{"2026", "TagA"}) || len(p.Errors) != 0 {
+		t.Errorf("unexpected tags %q, errors %q", p.Tags, p.Errors)
+	}
+}
+
+func TestOnlyMarkdownFilesAreContent(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":          "---\ndate: 2026-01-01\n---\n\nCurrent text",
+		"posts/a.md~":         "Backup text",
+		"posts/a.md___old___": "Backup text",
+		"posts/.a.md.swp":     "Backup text",
+		"posts/._a.md":        "Backup text",
+		"posts/todo.txt":      "Backup text",
+		"pages/b.md":          "Page text",
+		"pages/b.md~":         "Backup text",
+		"pages/.b.md.swp":     "Backup text",
+		"posts/UPPERCASE.MD":  "---\ndate: 2026-01-01\n---\n\nUppercase text",
+	})
+	// this is how emacs marks a file that is being edited: a link that leads nowhere
+	if err := os.Symlink("user@host.123", "posts/.#a.md"); err != nil {
+		t.Log("symlinks are not supported: ", err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("other files must be ignored: %v", r)
+		}
+	}()
+
+	requireErrorsContaining(t, generateSite(config))
+
+	home := readTestFile(t, "deploy/index.html")
+	if !strings.Contains(home, "Current text") || !strings.Contains(home, "Uppercase text") {
+		t.Error("all the markdown files must be generated")
+	}
+	if strings.Contains(home, "Backup text") || strings.Contains(readTestFile(t, "deploy/search.json"), "backup") {
+		t.Error("other files must not be published")
+	}
+	pages, posts := readDirIfExists("deploy/page"), readDirIfExists("deploy/post")
+	if len(pages) != 1 || len(posts) != 2 {
+		t.Errorf("expected 1 page and 2 posts, got %d and %d", len(pages), len(posts))
+	}
+}
+
+func TestParsingSkipsFileThatDisappears(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "A", "posts/b.md": "B", "pages/a.md": "A"})
+	for _, dir := range []string{markdownPostsDirName, markdownPagesDirName} {
+		entries := listMarkdownFiles(dir)
+		deleteFile(filepath.Join(dir, "a.md"))
+		for _, entry := range entries {
+			_, ok := readMarkdownFile(dir, entry.Name())
+			if ok != (entry.Name() == "b.md") {
+				t.Errorf("%s/%s: unexpected result: %v", dir, entry.Name(), ok)
+			}
+		}
+	}
+	if posts := parsePosts(config, getResourceLoader(config), nil, false); len(posts) != 1 {
+		t.Errorf("expected 1 post, got %d", len(posts))
+	}
+}

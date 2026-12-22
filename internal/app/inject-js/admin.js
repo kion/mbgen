@@ -1,6 +1,7 @@
 const supportedMediaFileExt = ['.jpg', '.jpeg', '.png', '.gif', '.mp4', '.mkv', '.mov'];
 const supportedMediaFileExtStr = supportedMediaFileExt.join(',');
 const deployCommandAvailable = ":@@@:deploy-command-available:@@@:" === "true";
+const contentErrorStatusCode = 422;
 
 (function() {
     renderAdmin();
@@ -131,6 +132,7 @@ function adminCreatePage(pId) {
             if (xhr.status === 201) {
                 location.href = xhr.getResponseHeader('Location');
             } else {
+                updateContentErrorBar();
                 alert('failed to create page: ' + xhr.responseText);
                 adminCreatePage(pageId);
             }
@@ -148,6 +150,7 @@ function adminCreatePost(pId) {
             if (xhr.status === 201) {
                 location.href = xhr.getResponseHeader('Location');
             } else {
+                updateContentErrorBar();
                 alert('failed to create post: ' + xhr.responseText);
                 adminCreatePost(postId);
             }
@@ -198,6 +201,7 @@ function adminEdit(entryType, entryId, contentEntryEl) {
                     xhr.setRequestHeader('Content-Type', 'text/markdown');
                     xhr.send(contentEditor.value());
                     if (xhr.readyState === XMLHttpRequest.DONE) {
+                        updateContentErrorBar();
                         if (xhr.status === 200) {
                             contentEntryEl.outerHTML = xhr.responseText;
                             contentEntryEl = document.getElementById(entryId);
@@ -206,8 +210,11 @@ function adminEdit(entryType, entryId, contentEntryEl) {
                                 ceHeaderEl.innerHTML += '<span class="links"><a href="/' + typeIdPath + '.html" class="permalink"><i class="fa-solid fa-link"></i></a></span>';
                             }
                             renderContentEntryAdminLinks(entryType, entryId, contentEntryEl);
+                        } else if (xhr.status === contentErrorStatusCode) {
+                            // the text is saved, so it's not a failure
+                            alert(xhr.responseText);
                         } else {
-                            alert('failed to save content');
+                            alert('failed to save content: ' + xhr.responseText);
                             console.error('failed to save content for ' + typeIdPath + ': ' + xhr.responseText);
                         }
                     }
@@ -219,7 +226,7 @@ function adminEdit(entryType, entryId, contentEntryEl) {
                     registerAdminEventHandlers(entryType, entryId, contentEntryEl);
                 }
             } else {
-                alert('failed to load content');
+                alert('failed to load content: ' + xhr.responseText);
                 console.error('failed to load content for ' + typeIdPath + ': ' + xhr.responseText);
             }
         }
@@ -233,14 +240,19 @@ function adminDelete(entryType, entryId, contentEntryEl) {
         xhr.open('POST', '/admin-delete?type=' + entryType + '&id=' + entryId, false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
-            if (xhr.status === 204) {
+            updateContentErrorBar();
+            const contentErrors = xhr.status === contentErrorStatusCode;
+            if (contentErrors) {
+                alert(xhr.responseText);
+            }
+            if (xhr.status === 204 || contentErrors) {
                 if (location.pathname === '/' + typeIdPath + '.html') {
                     location.href = '/';
                 } else {
                     contentEntryEl.remove();
                 }
             } else {
-                alert('failed to delete');
+                alert('failed to delete: ' + xhr.responseText);
                 console.error('failed to delete ' + typeIdPath + ': ' + xhr.responseText);
             }
         }
@@ -340,11 +352,12 @@ function adminMedia(entryType, entryId, contentEntryEl) {
                             xhr.open('DELETE', '/admin-media?type='+ entryType + '&id=' + entryId + '&fileName=' + fileName, false);
                             xhr.send();
                             if (xhr.readyState === XMLHttpRequest.DONE) {
+                                updateContentErrorBar();
                                 if (xhr.status === 205) {
                                     mediaEditorEl.outerHTML = xhr.responseText;
                                     adminMedia(entryType, entryId, contentEntryEl);
                                 } else {
-                                    alert('failed to delete media');
+                                    alert('failed to delete media: ' + xhr.responseText);
                                     console.error('failed to delete media for ' + typeIdPath + ': ' + xhr.responseText);
                                 }
                             }
@@ -372,7 +385,7 @@ function adminMedia(entryType, entryId, contentEntryEl) {
                     }
                 }
             } else {
-                alert('failed to load media');
+                alert('failed to load media: ' + xhr.responseText);
                 console.error('failed to load media for ' + typeIdPath + ': ' + xhr.responseText);
             }
         }
@@ -482,7 +495,7 @@ function adminSharedMedia() {
                             if (delXhr.status === 205) {
                                 refreshPanel();
                             } else {
-                                alert('failed to delete shared media');
+                                alert('failed to delete shared media: ' + delXhr.responseText);
                                 console.error('failed to delete shared media ' + fileName + ': ' + delXhr.responseText);
                             }
                         }
@@ -495,8 +508,9 @@ function adminSharedMedia() {
             };
             document.body.classList.add('admin-shared-media-open');
         } else {
-            alert('failed to load shared media');
-            console.error('failed to load shared media: ' + xhr.responseText);
+            const errMsg = 'failed to load shared media: ' + xhr.responseText;
+            alert(errMsg);
+            console.error(errMsg);
         }
     }
 }
@@ -506,6 +520,7 @@ function uploadMediaFormData(url, mediaUploadFormData, successCallbackFn, failur
     xhr.open('POST', url, false);
     xhr.send(mediaUploadFormData);
     if (xhr.readyState === XMLHttpRequest.DONE) {
+        updateContentErrorBar();
         if (xhr.status === 201) {
             successCallbackFn(xhr.responseText);
         } else {
@@ -522,14 +537,15 @@ function adminDeploy(beforeFn, afterFn) {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/admin-deploy', true);
         xhr.onload = function() {
+            updateContentErrorBar();
             if (xhr.status === 200) {
-                resolve('Deployment successful');
+                resolve('deployment successful');
             } else {
-                reject('Deployment failed: ' + xhr.responseText);
+                reject('deployment failed: ' + xhr.responseText);
             }
         };
         xhr.onerror = function() {
-            reject('Failed to invoke deploy command');
+            reject('failed to invoke deploy command: ' + xhr.responseText);
         };
         xhr.send();
     })

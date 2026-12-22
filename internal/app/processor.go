@@ -23,11 +23,6 @@ func process(pages []page, posts []post,
 	// aggregate collections up front: embedded collection views on pages,
 	// post footer back-links, and collection page generation all depend on the aggregated model
 	collections := aggregateCollections(posts)
-	// fatal collection/meta collection misconfiguration fails the whole run
-	// before a single output file is written
-	if errs := validateCollectionUsage(pages, posts, collections); len(errs) > 0 {
-		exitWithError("collection validation errors:\n - " + strings.Join(errs, "\n - "))
-	}
 	itemPostCnt := make(map[string]int)
 	for _, coll := range collections {
 		for _, item := range coll.Items {
@@ -85,19 +80,6 @@ func processPages(pages []page, collections []collectionData, searchIndex *mapSl
 		title := resLoader.config.siteName
 		homePage := resLoader.config.homePage
 
-		if homePage != "" {
-			found := false
-			for _, page := range pages {
-				if homePage == page.Id {
-					found = true
-					break
-				}
-			}
-			if !found {
-				exitWithError(fmt.Sprintf("home page not found: '%s'", homePage))
-			}
-		}
-
 		for _, page := range pages {
 			// a page embedding collections via {collection:...} directives is always (re)processed
 			// — its output depends on post data, not just its own file
@@ -138,6 +120,11 @@ func processPosts(posts []post, collections []collectionData, searchIndex *mapSl
 	tagCnt := 0
 	collCnt := 0
 	collItemCnt := 0
+	if len(posts) == 0 && resLoader.config.homePage == "" {
+		// otherwise the home page would keep showing the last deleted post
+		outputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, indexPageFileName)
+		processContent(indexPageFileName, Post, resLoader.config.siteName, "", outputFilePath, resLoader, handleOutput)
+	}
 	if posts != nil {
 		sprintln(" - processing posts ...")
 
@@ -203,7 +190,7 @@ func processPosts(posts []post, collections []collectionData, searchIndex *mapSl
 				err = postContentTemplate.Execute(&singlePostContentBuffer, templateContent{EntityType: Post, Title: pTitle, Content: post, Config: buildTemplateConfigMap(resLoader.config)})
 				check(err)
 
-				fullTemplate := compileFullTemplate(outputFileName, singlePostContentBuffer.String(), nil, resLoader)
+				fullTemplate := compileFullTemplate(outputFileName, escapeTemplateActions(singlePostContentBuffer.String()), nil, resLoader)
 
 				var singlePostFullContentBuffer bytes.Buffer
 				err = fullTemplate.Execute(&singlePostFullContentBuffer, templateContent{EntityType: Post, Title: pTitle, Content: post, Config: buildTemplateConfigMap(resLoader.config)})
@@ -454,13 +441,29 @@ func processPaginatedPostContent(postCnt map[string]int, content map[string][]st
 }
 
 func processContent(templateName string, ceType contentEntityType, title string, content string, outputFilePath string, resLoader resourceLoader, handleOutput processorOutputHandler) {
-	tmplt := compileFullTemplate(templateName, content, nil, resLoader)
+	tmplt := compileFullTemplate(templateName, escapeTemplateActions(content), nil, resLoader)
 	var contentBuffer bytes.Buffer
 	err := tmplt.Execute(&contentBuffer, templateContent{EntityType: ceType, Title: title, Config: buildTemplateConfigMap(resLoader.config)})
 	check(err)
 	if handleOutput != nil {
 		handleOutput(outputFilePath, contentBuffer.Bytes())
 	}
+}
+
+// escapeTemplateActions makes template syntax in already rendered content (e.g. in code samples) render literally,
+// since such content becomes a part of the main template markup;
+// content includes are left as they are, because they are supported in posts.
+func escapeTemplateActions(content string) string {
+	escape := func(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{"}}`) }
+	var out strings.Builder
+	lastIdx := 0
+	for _, loc := range includeContentFilePlaceholderRegexp.FindAllStringIndex(content, -1) {
+		out.WriteString(escape(content[lastIdx:loc[0]]))
+		out.WriteString(content[loc[0]:loc[1]])
+		lastIdx = loc[1]
+	}
+	out.WriteString(escape(content[lastIdx:]))
+	return out.String()
 }
 
 // collapseBlankLines removes runs of blank / whitespace-only lines from HTML
@@ -483,10 +486,47 @@ func collapseBlankLines(data []byte) []byte {
 	return []byte(out.String())
 }
 
-func processAndHandleStats(config appConfig, resLoader resourceLoader, useCache bool) {
+// generateSite does a full site generation, unless there are content errors:
+// these are returned with no pages written.
+func generateSite(config appConfig) []string {
+	resLoader := getResourceLoader(config)
+	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, false)
+	lastContentErrors.Store(errs)
+	if len(errs) > 0 {
+		return errs
+	}
+
+	sprintln(" - copying theme resources ...")
+	themeResourcesDirPath := fmt.Sprintf("%s%c%s", config.theme, os.PathSeparator, resourcesDirName)
+	deployResourcesDirPath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, resourcesDirName)
+	recreateDir(deployResourcesDirPath)
+	copyDir(themeResourcesDirPath, deployResourcesDirPath)
+
+	if config.enableSearch {
+		searchJSFilePath := fmt.Sprintf("%s%c%s", deployResourcesDirPath, os.PathSeparator, searchJSFileName)
+		writeDataToFileIfChanged(searchJSFilePath, []byte(searchJS))
+	}
+
+	generateOutput(pages, posts, config, resLoader)
+	return nil
+}
+
+// regenerate reflects content changes while the site is being served;
+// a content error must not stop the server, so the last good version of the site stays in place then.
+func regenerate(config appConfig, resLoader resourceLoader) []string {
+	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, true)
+	reportContentErrors(errs)
+	if len(errs) > 0 {
+		return errs
+	}
+	generateOutput(pages, posts, config, resLoader)
+	return nil
+}
+
+func generateOutput(pages []page, posts []post, config appConfig, resLoader resourceLoader) {
+	createDirIfNotExists(deployDirName)
 	generatedCnt := 0
-	pages := parsePages(config, resLoader, processImgThumbnails, useCache)
-	posts := parsePosts(config, resLoader, processImgThumbnails, useCache)
+	currentFiles := make(map[string]struct{})
 	pStats := process(
 		pages,
 		posts,
@@ -500,6 +540,7 @@ func processAndHandleStats(config appConfig, resLoader resourceLoader, useCache 
 			if strings.HasSuffix(outputFilePath, contentFileExtension) {
 				data = collapseBlankLines(data)
 			}
+			currentFiles[outputFilePath] = struct{}{}
 			generated := writeDataToFileIfChanged(outputFilePath, data)
 			if generated {
 				println(" - generated file: " + outputFilePath)
@@ -508,6 +549,7 @@ func processAndHandleStats(config appConfig, resLoader resourceLoader, useCache 
 			return generated
 		})
 	pStats.genCnt = generatedCnt
+	removeStaleListPages(currentFiles)
 	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	processImgThumbnails(sharedMediaDirPath, config)
@@ -515,6 +557,44 @@ func processAndHandleStats(config appConfig, resLoader resourceLoader, useCache 
 	// surface content-directive warnings at the very end so they are not buried
 	// under the per-file "generated file:" output
 	reportContentWarnings(pages, posts)
+}
+
+// removeStaleListPages deletes the list pages left over from previous runs, since these may still show deleted posts.
+// Only the dirs with list pages are checked: going through the whole deploy dir (which includes media) takes longer.
+func removeStaleListPages(currentFiles map[string]struct{}) {
+	for _, dirName := range []string{deployPostsDirName, deployTagsDirName, deployArchiveDirName, deployCollectionsDirName} {
+		removeStaleListPagesFromDir(filepath.Join(deployDirName, dirName), currentFiles)
+	}
+}
+
+func removeStaleListPagesFromDir(dir string, currentFiles map[string]struct{}) {
+	for _, entry := range readDirIfExists(dir) {
+		path := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			removeStaleListPagesFromDir(path, currentFiles)
+		} else if listPageFileNameRegexp.MatchString(entry.Name()) && !isCurrentFile(path, currentFiles) {
+			deleteFile(path)
+			println(" - deleted list page that is no longer in use: " + path)
+		}
+	}
+	// fails for a dir that is not empty, which is exactly what is needed here
+	_ = os.Remove(dir)
+}
+
+func isCurrentFile(path string, currentFiles map[string]struct{}) bool {
+	if _, ok := currentFiles[path]; ok {
+		return true
+	}
+	// on a case-insensitive file system, a dir created by an older version may be listed in a different case
+	currentPath := strings.ToLower(path)
+	if _, ok := currentFiles[currentPath]; !ok {
+		return false
+	}
+	info, err := os.Stat(path)
+	check(err)
+	currentInfo, err := os.Stat(currentPath)
+	check(err)
+	return os.SameFile(info, currentInfo)
 }
 
 // reportContentWarnings prints any accumulated content-directive warnings (malformed captions,
@@ -591,11 +671,6 @@ func generateFeeds(posts []post, config appConfig, handleOutput processorOutputH
 
 	for i := 0; i < postCount; i++ {
 		p := posts[i]
-
-		// check if post has a date
-		if p.Date.IsZero() {
-			exitWithError(fmt.Sprintf(errPostDateMissing, p.Id))
-		}
 
 		// build feed item title
 		itemTitle := buildFeedItemTitle(p)
@@ -812,10 +887,6 @@ func extractFirstNWords(text string, n int) string {
 }
 
 func getPostTimestamp(post post) time.Time {
-	if post.Date.IsZero() {
-		exitWithError(fmt.Sprintf(errPostDateMissing, post.Id))
-	}
-
 	loc := time.Now().Location()
 	hour, minute, sec := 12, 0, 0
 	if !post.Time.IsZero() {

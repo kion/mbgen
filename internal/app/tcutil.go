@@ -166,10 +166,12 @@ func compileFullTemplate(name string, content string,
 		check(err)
 		mainTemplateMarkup = markup
 	}
+	// the handler result is page-specific, so it must never end up in the shared markup
+	markup := mainTemplateMarkup
 	if mainTemplateMarkupHandler != nil {
-		mainTemplateMarkup = mainTemplateMarkupHandler(mainTemplateMarkup)
+		markup = mainTemplateMarkupHandler(markup)
 	}
-	templateMarkup := compileSubTemplate(mainTemplateMarkup, content, resLoader)
+	templateMarkup := compileSubTemplate(markup, content, resLoader)
 	tmplt, err := template.New(name).Funcs(funcMap).Parse(templateMarkup)
 	check(err)
 	return tmplt

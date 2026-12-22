@@ -19,74 +19,20 @@ import (
 	"time"
 )
 
-func listenAndServe(addr string, admin bool, watch chan watchReloadData, config appConfig, resLoader resourceLoader) {
-	if !dirExists(deployDirName) {
-		exitWithError(deployDirName + " directory not found")
-	}
+func newServeMux(addr string, admin bool, watch chan watchReloadData, config appConfig, resLoader resourceLoader) *http.ServeMux {
+	mux := http.NewServeMux()
+	pages := newOpenPages()
 	if watch != nil {
-		var wsUpgrader = websocket.Upgrader{
-			ReadBufferSize:  1024,
-			WriteBufferSize: 1024,
-		}
-		watchReloadJS = strings.Replace(watchReloadJS, websocketProtocol, websocketProtocol+addr+websocketPath, 1)
-		http.HandleFunc(websocketPath, func(writer http.ResponseWriter, request *http.Request) {
-			conn, err := wsUpgrader.Upgrade(writer, request, nil)
-			check(err)
-			sprintln(" - [reload] websocket connection established")
-			pingTicker := time.NewTicker(websocketPingPeriod)
-			closed := false
-			go func() {
-				defer func() {
-					pingTicker.Stop()
-					err = conn.Close()
-					check(err)
-					closed = true
-				}()
-				for {
-					_, _, err = conn.ReadMessage()
-					if err != nil {
-						if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-							sprintln(" - [reload] websocket connection closed by client")
-						} else {
-							sprintln(" - [reload] error while reading websocket message: ", err)
-						}
-						break
-					}
-				}
-			}()
-			for {
-				if closed {
-					break
-				}
-				select {
-				case wrd, ok := <-watch:
-					if ok && !closed {
-						var msg []byte
-						msg, err = json.Marshal(wrd)
-						check(err)
-						if err = conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-							sprintln(" - [reload] error while sending websocket message: ", err)
-						} else {
-							sprintln(" - [reload] websocket message sent: " + string(msg) + "\n")
-						}
-					} else {
-						break
-					}
-				case <-pingTicker.C:
-					if !closed {
-						if err = conn.WriteMessage(websocket.TextMessage, []byte{}); err != nil {
-							sprintln(" - [ping] error while sending websocket message: ", err)
-						} else {
-							sprintln(" - [ping] websocket message sent")
-						}
-					} else {
-						break
-					}
-				}
+		go func() {
+			for data := range watch {
+				pages.notify(data)
 			}
+		}()
+		mux.HandleFunc(websocketPath, func(writer http.ResponseWriter, request *http.Request) {
+			handleOpenPage(writer, request, pages)
 		})
 	}
-	http.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
+	mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 		path := request.URL.Path
 		println(" - request received: " + path)
 		specificResourceRequested := strings.Contains(path, ".")
@@ -99,10 +45,18 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 				filePath += indexPageFileName
 			}
 			if fileExists(filePath) {
+				// must precede reading the file: a change in between causes an extra reload, but doesn't get lost
+				version := pages.currentVersion()
 				data, err := os.ReadFile(filePath)
 				check(err)
 				if strings.HasSuffix(filePath, contentFileExtension) {
 					html := string(data)
+					if admin || watch != nil {
+						html = strings.Replace(html,
+							bodyClosingTag,
+							jsOpeningTag+contentErrorsJS+jsClosingTag+bodyClosingTag,
+							1)
+					}
 					if admin {
 						deployCommandAvailable := config.deployPath != ""
 						adminJS = strings.Replace(adminJS, deployCommandAvailablePlaceholder, strconv.FormatBool(deployCommandAvailable), 1)
@@ -122,7 +76,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 					if watch != nil {
 						html = strings.Replace(html,
 							bodyClosingTag,
-							jsOpeningTag+watchReloadJS+jsClosingTag+bodyClosingTag,
+							jsOpeningTag+strings.Replace(watchReloadJS, websocketProtocol, websocketProtocol+addr+websocketPath+"?version="+version, 1)+jsClosingTag+bodyClosingTag,
 							1)
 					}
 					_, err = writer.Write([]byte(html))
@@ -135,8 +89,20 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 			}
 		}
 	})
+	if admin || watch != nil {
+		mux.HandleFunc("/content-errors", func(writer http.ResponseWriter, request *http.Request) {
+			// not nil, so that it's an empty list in JSON as well
+			data, err := json.Marshal(append([]string{}, currentContentErrors()...))
+			check(err)
+			writer.Header().Set("Content-Type", "application/json")
+			// when going back to a page, browsers reuse stored responses, no matter how old
+			writer.Header().Set("Cache-Control", "no-store")
+			_, err = writer.Write(data)
+			check(err)
+		})
+	}
 	if admin {
-		http.HandleFunc("/admin-create", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-create", func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodPost {
 				ceType := request.URL.Query().Get("type")
 				ceId := request.URL.Query().Get("id")
@@ -159,7 +125,11 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 						content += "New " + ceType + " content\n\n"
 						content += "{media}"
 						writeDataToFile(mdContentFilePath, []byte(content))
-						processAndHandleStats(config, resLoader, true)
+						if errs := regenerate(config, resLoader); len(errs) > 0 {
+							deleteFile(mdContentFilePath)
+							contentErrorResponse(writer, "nothing can be created until the content errors are fixed", errs)
+							return
+						}
 						redirectURI := fmt.Sprintf("/%s/%s%s", ceType, ceId, contentFileExtension)
 						writer.Header().Set("Location", redirectURI)
 						writer.WriteHeader(http.StatusCreated)
@@ -167,7 +137,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 				}
 			}
 		})
-		http.HandleFunc("/admin-edit", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-edit", func(writer http.ResponseWriter, request *http.Request) {
 			ceType := request.URL.Query().Get("type")
 			ceId := request.URL.Query().Get("id")
 			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
@@ -183,8 +153,14 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 					return
 				}
 				writeDataToFile(mdContentFilePath, body)
-				processAndHandleStats(config, resLoader, true)
+				if errs := regenerate(config, resLoader); len(errs) > 0 {
+					contentErrorResponse(writer, "changes are saved, but the site was not regenerated because of content errors", errs)
+					return
+				}
 				contentFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, ceType, os.PathSeparator, ceId+contentFileExtension)
+				if contentEntityTypeFromString(ceType) == Page && ceId == config.homePage {
+					contentFilePath = fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, indexPageFileName)
+				}
 				content := readDataFromFile(contentFilePath)
 				content = content[strings.Index(string(content), mainOpeningTag)+len(mainOpeningTag):]
 				content = content[:strings.Index(string(content), mainClosingTag)]
@@ -192,7 +168,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 				check(err)
 			}
 		})
-		http.HandleFunc("/admin-delete", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-delete", func(writer http.ResponseWriter, request *http.Request) {
 			ceType := request.URL.Query().Get("type")
 			ceId := request.URL.Query().Get("id")
 			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
@@ -201,7 +177,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 				// delete the markdown file
 				// ==================================================
 				deleteFile(mdContentFilePath)
-				processAndHandleStats(config, resLoader, true)
+				errs := regenerate(config, resLoader)
 				// ==================================================
 				// delete the content file
 				// ==================================================
@@ -213,17 +189,17 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 				mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, ceId)
 				deleteIfExists(mediaDirPath)
 				// ==================================================
-				// delete tag files for the no longer referenced tags
-				// ==================================================
-				_cleanup(config, commandCleanupTargetTags)
-				// ==================================================
+				if len(errs) > 0 {
+					contentErrorResponse(writer, ceType+"/"+ceId+" is deleted, but the site was not regenerated because of content errors", errs)
+					return
+				}
 				writer.WriteHeader(http.StatusNoContent)
 			} else {
 				http.Error(writer, "Not found: "+ceType+"/"+ceId, http.StatusNotFound)
 				return
 			}
 		})
-		http.HandleFunc("/admin-media", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-media", func(writer http.ResponseWriter, request *http.Request) {
 			typeParam := request.URL.Query().Get("type")
 			isShared := typeParam == sharedMediaDirName
 			var ceType contentEntityType
@@ -246,7 +222,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 					listMediaResponse(writer, listAllMedia(ceType, ceId, nil), ceType, ceId, config, resLoader)
 				}
 			}
-			regenerate := false
+			mediaChanged := false
 			if request.Method == http.MethodGet {
 				listMediaFn()
 			} else if request.Method == http.MethodPost {
@@ -287,7 +263,7 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 						processOriginalMediaFile(mediaFilePath, config, false)
 						writer.WriteHeader(http.StatusCreated)
 						listMediaFn()
-						regenerate = true
+						mediaChanged = true
 					} else {
 						skippedFiles = append(skippedFiles, upMediaFileHeader.Filename)
 					}
@@ -332,28 +308,36 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 					}
 					writer.WriteHeader(http.StatusResetContent)
 					listMediaFn()
-					regenerate = true
+					mediaChanged = true
 				}
 			}
-			if regenerate {
+			if mediaChanged {
 				if !isShared {
 					removeContentEntityFromCache(ceType, ceId+markdownFileExtension)
 				}
-				processAndHandleStats(config, resLoader, true)
+				regenerate(config, resLoader)
 			}
 		})
-		http.HandleFunc("/admin-deploy", func(writer http.ResponseWriter, request *http.Request) {
+		mux.HandleFunc("/admin-deploy", func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodPost {
 				if config.deployPath == "" {
 					http.Error(writer, "Deploy path is not configured", http.StatusFailedDependency)
 					return
 				}
-				_generate(config)
+				if errs := generateSite(config); len(errs) > 0 {
+					contentErrorResponse(writer, "content errors found", errs)
+					return
+				}
 				_deploy(config)
 				writer.WriteHeader(http.StatusOK)
 			}
 		})
 	}
+	return mux
+}
+
+func listenAndServe(addr string, admin bool, watch chan watchReloadData, config appConfig, resLoader resourceLoader) {
+	mux := newServeMux(addr, admin, watch, config, resLoader)
 	url := addr
 	if strings.Contains(url, "localhost") {
 		url = httpProtocol + url
@@ -364,8 +348,67 @@ func listenAndServe(addr string, admin bool, watch chan watchReloadData, config 
 		"[ ----- serving ------ ]\n",
 		" - "+url+"\n",
 	)
-	err := http.ListenAndServe(addr, nil)
+	err := http.ListenAndServe(addr, mux)
 	exitWithError(err.Error())
+}
+
+func handleOpenPage(writer http.ResponseWriter, request *http.Request, pages *openPages) {
+	wsUpgrader := websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+	}
+	conn, err := wsUpgrader.Upgrade(writer, request, nil)
+	if err != nil {
+		sprintln(" - [reload] error while establishing websocket connection: ", err)
+		return
+	}
+	defer conn.Close()
+	sprintln(" - [reload] websocket connection established")
+	queue := pages.add(request.URL.Query().Get("version"))
+	defer pages.remove(queue)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+					sprintln(" - [reload] websocket connection closed by client")
+				} else {
+					sprintln(" - [reload] error while reading websocket message: ", err)
+				}
+				return
+			}
+		}
+	}()
+	pingTicker := time.NewTicker(websocketPingPeriod)
+	defer pingTicker.Stop()
+	for {
+		msg := []byte{}
+		select {
+		case <-closed:
+			return
+		case data, ok := <-queue:
+			if !ok {
+				return
+			}
+			msg, err = json.Marshal(data)
+			check(err)
+		case <-pingTicker.C:
+		}
+		if err = conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+			sprintln(" - [reload] error while sending websocket message: ", err)
+			return
+		}
+		if len(msg) > 0 {
+			sprintln(" - [reload] websocket message sent: " + string(msg) + "\n")
+		} else {
+			sprintln(" - [ping] websocket message sent")
+		}
+	}
+}
+
+func contentErrorResponse(writer http.ResponseWriter, message string, errs []string) {
+	http.Error(writer, formatContentErrors(message, errs), http.StatusUnprocessableEntity)
 }
 
 func listMediaResponse(writer http.ResponseWriter, mediaFileNames []string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader) {

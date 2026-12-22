@@ -97,6 +97,47 @@ func dirExists(path string) bool {
 	return true
 }
 
+func readDirIfExists(dir string) []os.DirEntry {
+	if !dirExists(dir) {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	check(err)
+	return entries
+}
+
+func listMarkdownFiles(dir string) []os.FileInfo {
+	var files []os.FileInfo
+	for _, entry := range readDirIfExists(dir) {
+		if entry.IsDir() || !isMarkdownFileName(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if os.IsNotExist(err) {
+			// editors replace files on save, so it may be gone by now
+			continue
+		}
+		check(err)
+		files = append(files, info)
+	}
+	return files
+}
+
+// isMarkdownFileName excludes the files that editors and operating systems keep next to the original one
+// (e.g. `post.md~`, `.post.md.swp`, `.#post.md`, `._post.md`): these must never be published.
+func isMarkdownFileName(fileName string) bool {
+	return !strings.HasPrefix(fileName, ".") && strings.EqualFold(filepath.Ext(fileName), markdownFileExtension)
+}
+
+func readMarkdownFile(dir string, fileName string) (content []byte, ok bool) {
+	content, err := os.ReadFile(filepath.Join(dir, fileName))
+	if os.IsNotExist(err) {
+		return nil, false
+	}
+	check(err)
+	return content, true
+}
+
 func createDirIfNotExists(dir string) {
 	if !fileExists(dir) {
 		createDir(dir)
@@ -180,6 +221,8 @@ func getFileSizeInMb(filePath string) (float64, error) {
 }
 
 func watchDirForChanges(dir string, fileExt []string, recursive bool, handler dirWatchHandler) {
+	createDirIfNotExists(dir)
+
 	watcher, err := fsnotify.NewWatcher()
 	check(err)
 
@@ -190,7 +233,7 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 
 	var watchDir func(string)
 	watchDir = func(currentDir string) {
-		err = watcher.Add(currentDir)
+		err := watcher.Add(currentDir)
 		check(err)
 		if recursive {
 			entries, err := os.ReadDir(currentDir)
@@ -230,7 +273,9 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 					switch {
 					case event.Op&fsnotify.Create == fsnotify.Create:
 						renamedFilePath := reflect.ValueOf(&event).Elem().FieldByName("renamedFrom").String()
-						if renamedFilePath == "" {
+						// many editors save by writing a temp file and giving it the name of the original one,
+						// which must not be taken for a renamed content file
+						if !slices.Contains(fileExt, strings.ToLower(filepath.Ext(renamedFilePath))) {
 							op = dirWatchOpCreate
 						} else {
 							originalFilePath = &renamedFilePath

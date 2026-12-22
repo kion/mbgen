@@ -1,0 +1,110 @@
+package app
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cloud.google.com/go/civil"
+)
+
+func requireErrorsContaining(t *testing.T, errs []string, expected ...string) {
+	t.Helper()
+	if len(errs) != len(expected) {
+		t.Fatalf("expected %d errors, got %d: %q", len(expected), len(errs), errs)
+	}
+	for i, e := range expected {
+		if !strings.Contains(errs[i], e) {
+			t.Errorf("error %d: expected it to contain %q, got %q", i, e, errs[i])
+		}
+	}
+}
+
+func TestParsePostReportsContentMistakes(t *testing.T) {
+	tests := []struct{ name, frontmatter, body, expected string }{
+		{"invalid date", "date: 2026-13-45", "Body", `invalid date "2026-13-45"`},
+		{"invalid time", "date: 2026-01-02\ntime: 25:99", "Body", `invalid time "25:99"`},
+		{"single tag instead of a list", "tags: TagA", "Body", "tags: expected a list"},
+		{"tag that YAML does not read as text", "tags:\n  - yes", "Body", "wrap it in quotes"},
+		{"media property without a value", "title: T", "{media(x):1.jpg}", `malformed property "x" in {media} directive`},
+		{"wrap directive property without a value", "title: T", "{with-media(x):1.jpg} text {/}", `malformed property "x" in {with-media} directive`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("a content mistake must not panic: %v", r)
+				}
+			}()
+			p := parsePost("sample", "---\n"+tt.frontmatter+"\n---\n\n"+tt.body, defaultConfig(), testResLoader())
+			requireErrorsContaining(t, p.Errors, tt.expected)
+		})
+	}
+}
+
+func TestParsePageReportsMalformedDirectiveProperty(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a content mistake must not panic: %v", r)
+		}
+	}()
+	p := parsePage("sample", "{cols} {col} {media(x):1.jpg} {/} {//}", defaultConfig(), testResLoader())
+	requireErrorsContaining(t, p.Errors, `malformed property "x" in {media} directive`)
+}
+
+func TestContentErrorsListsEveryMistakeWithItsFile(t *testing.T) {
+	config := defaultConfig()
+	config.homePage = "missing-home"
+	config.generateFeeds = []string{feedFormatRSS}
+	pages := []page{
+		{Id: "page-a", MetaCollection: "Trips", CollectionRefs: []string{"games"}, Errors: []string{"page mistake"}},
+		{Id: "page-b", MetaCollection: "Trips", CollectionRefs: []string{"games"}},
+	}
+	posts := []post{
+		{Id: "post-b", Collections: []postCollectionRef{{Collection: "Games", Item: "One"}}},
+		{Id: "post-a", Date: civil.Date{Year: 2026, Month: 1, Day: 1}, Errors: []string{"mistake 1", "mistake 2"}},
+	}
+
+	requireErrorsContaining(t, contentErrors(pages, posts, config),
+		filepath.Join("pages", "page-a.md")+": page mistake",
+		filepath.Join("posts", "post-a.md")+": mistake 1",
+		filepath.Join("posts", "post-a.md")+": mistake 2",
+		filepath.Join("posts", "post-b.md")+": missing date",
+		`"trips" is defined by multiple pages`,
+		"home page not found: 'missing-home'",
+	)
+}
+
+func TestContentErrorsAllowsDatelessPostsOutsideOfFeeds(t *testing.T) {
+	config := defaultConfig()
+	dated := post{Id: "dated", Date: civil.Date{Year: 2026, Month: 1, Day: 1}}
+	posts := []post{dated, {Id: "dateless"}, dated}
+
+	requireErrorsContaining(t, contentErrors(nil, posts, config))
+
+	config.generateFeeds = []string{feedFormatRSS}
+	config.feedPostCnt = 1
+	requireErrorsContaining(t, contentErrors(nil, posts, config))
+	config.feedPostCnt = 2
+	requireErrorsContaining(t, contentErrors(nil, posts, config), "missing date")
+}
+
+func TestExistingContentErrorsAreShownWhenServerStarts(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/bad.md":  "---\ndate: 2026-13-45\n---\n\nBad",
+		"posts/good.md": "---\ndate: 2026-01-01\n---\n\nGood",
+	})
+	resLoader := getResourceLoader(config)
+
+	reportExistingContentErrors(config, resLoader)
+
+	requireErrorsContaining(t, currentContentErrors(), filepath.Join("posts", "bad.md")+": invalid date")
+	if dirExists(deployDirName) {
+		t.Error("nothing must be written when the server starts")
+	}
+
+	writeTestFile(t, "posts/bad.md", "---\ndate: 2026-01-02\n---\n\nFixed")
+	requireErrorsContaining(t, regenerate(config, resLoader))
+	requireErrorsContaining(t, currentContentErrors())
+	requireFiles(t, []string{"deploy/post/bad.html", "deploy/post/good.html"}, true)
+}

@@ -37,99 +37,102 @@ var markdown = /* const */ goldmark.New(
 	),
 )
 
-func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
-	if !dirExists(markdownPagesDirName) {
-		return nil
+func parseContent(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]page, []post, []string) {
+	pages := parsePages(config, resLoader, thumbHandler, useCache)
+	posts := parsePosts(config, resLoader, thumbHandler, useCache)
+	errs := contentErrors(pages, posts, config)
+	if len(errs) > 0 {
+		// cached entries are assumed to have their own page written already,
+		// but nothing is going to be written for the ones parsed just now
+		for _, p := range pages {
+			if !p.skipProcessing {
+				removeContentEntityFromCache(Page, p.Id+markdownFileExtension)
+			}
+		}
+		for _, p := range posts {
+			if !p.skipProcessing {
+				removeContentEntityFromCache(Post, p.Id+markdownFileExtension)
+			}
+		}
 	}
+	return pages, posts, errs
+}
 
-	markdownPageDirEntries, err := os.ReadDir(markdownPagesDirName)
-	check(err)
-
-	if len(markdownPageDirEntries) == 0 {
+func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
+	markdownPageFiles := listMarkdownFiles(markdownPagesDirName)
+	if len(markdownPageFiles) == 0 {
 		return nil
 	}
 
 	sprintln(" - parsing pages ...")
 
 	var pages []page
-	for _, pageEntry := range markdownPageDirEntries {
-		pageEntryInfo, err := pageEntry.Info()
-		check(err)
-		if !pageEntryInfo.IsDir() {
-			pageEntryFileName := pageEntryInfo.Name()
-			pageEntryModTime := pageEntryInfo.ModTime()
-			if useCache {
-				ce := getContentEntityFromCache(Page, pageEntryFileName, pageEntryModTime)
-				if ce != nil {
-					page := ce.(page)
-					page.skipProcessing = true
-					pages = append(pages, page)
-					continue
-				}
+	for _, pageFile := range markdownPageFiles {
+		pageEntryFileName := pageFile.Name()
+		pageEntryModTime := pageFile.ModTime()
+		if useCache {
+			ce := getContentEntityFromCache(Page, pageEntryFileName, pageEntryModTime)
+			if ce != nil {
+				page := ce.(page)
+				page.skipProcessing = true
+				pages = append(pages, page)
+				continue
 			}
-			pageEntryPath := fmt.Sprintf("%s%c%s", markdownPagesDirName, os.PathSeparator, pageEntryFileName)
-			content, err := os.ReadFile(pageEntryPath)
-			check(err)
-			pageId := pageEntryFileName[:len(pageEntryFileName)-len(filepath.Ext(pageEntryFileName))]
-			pageMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPageDirName, os.PathSeparator, pageId)
-			handleThumbnails(pageMediaDirPath, config, thumbHandler)
-			page := parsePage(pageId, string(content), config, resLoader)
-			if useCache {
-				addContentEntityToCache(pageEntryFileName, pageEntryModTime, page)
-			}
-			pages = append(pages, page)
 		}
+		content, ok := readMarkdownFile(markdownPagesDirName, pageEntryFileName)
+		if !ok {
+			continue
+		}
+		pageId := pageEntryFileName[:len(pageEntryFileName)-len(filepath.Ext(pageEntryFileName))]
+		pageMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPageDirName, os.PathSeparator, pageId)
+		handleThumbnails(pageMediaDirPath, config, thumbHandler)
+		page := parsePage(pageId, string(content), config, resLoader)
+		if useCache {
+			addContentEntityToCache(pageEntryFileName, pageEntryModTime, page)
+		}
+		pages = append(pages, page)
 	}
 
 	return pages
 }
 
 func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []post {
-	if !dirExists(markdownPostsDirName) {
+	markdownPostFiles := listMarkdownFiles(markdownPostsDirName)
+	if len(markdownPostFiles) == 0 {
 		return nil
 	}
 
-	markdownPostDirEntries, err := os.ReadDir(markdownPostsDirName)
-	check(err)
-
-	if len(markdownPostDirEntries) == 0 {
-		return nil
-	}
-
-	sort.Slice(markdownPostDirEntries, func(i, j int) bool {
-		return markdownPostDirEntries[i].Name() > markdownPostDirEntries[j].Name()
+	sort.Slice(markdownPostFiles, func(i, j int) bool {
+		return markdownPostFiles[i].Name() > markdownPostFiles[j].Name()
 	})
 
 	sprintln(" - parsing posts ...")
 
 	var posts []post
-	for _, postEntry := range markdownPostDirEntries {
-		postEntryInfo, err := postEntry.Info()
-		check(err)
-		if !postEntryInfo.IsDir() {
-			postEntryFileName := postEntryInfo.Name()
-			postEntryModTime := postEntryInfo.ModTime()
-			if useCache {
-				ce := getContentEntityFromCache(Post, postEntryFileName, postEntryModTime)
-				if ce != nil {
-					post := ce.(post)
-					post.skipProcessing = true
-					posts = append(posts, post)
-					continue
-				}
+	for _, postFile := range markdownPostFiles {
+		postEntryFileName := postFile.Name()
+		postEntryModTime := postFile.ModTime()
+		if useCache {
+			ce := getContentEntityFromCache(Post, postEntryFileName, postEntryModTime)
+			if ce != nil {
+				post := ce.(post)
+				post.skipProcessing = true
+				posts = append(posts, post)
+				continue
 			}
-			postEntryPath := fmt.Sprintf("%s%c%s", markdownPostsDirName, os.PathSeparator, postEntryFileName)
-			content, err := os.ReadFile(postEntryPath)
-			check(err)
-			postId := postEntryFileName[:len(postEntryFileName)-len(filepath.Ext(postEntryFileName))]
-			postMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPostDirName, os.PathSeparator, postId)
-			handleThumbnails(postMediaDirPath, config, thumbHandler)
-			post := parsePost(postId, string(content), config, resLoader)
-			if useCache {
-				addContentEntityToCache(postEntryFileName, postEntryModTime, post)
-			}
-			posts = append(posts, post)
 		}
+		content, ok := readMarkdownFile(markdownPostsDirName, postEntryFileName)
+		if !ok {
+			continue
+		}
+		postId := postEntryFileName[:len(postEntryFileName)-len(filepath.Ext(postEntryFileName))]
+		postMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPostDirName, os.PathSeparator, postId)
+		handleThumbnails(postMediaDirPath, config, thumbHandler)
+		post := parsePost(postId, string(content), config, resLoader)
+		if useCache {
+			addContentEntityToCache(postEntryFileName, postEntryModTime, post)
+		}
+		posts = append(posts, post)
 	}
 
 	resolveCollectionMedia(posts, config)
@@ -139,7 +142,8 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 
 func parsePage(pageId string, content string, config appConfig, resLoader resourceLoader) page {
 	page := page{Id: pageId}
-	content, rawBodyContent, cdPhReps, warnings := parseContentDirectives(Page, pageId, content, config, resLoader)
+	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Page, pageId, content, config, resLoader)
+	page.Errors = errs
 	var buf bytes.Buffer
 	context := parser.NewContext()
 	err := markdown.Convert([]byte(content), &buf, parser.WithContext(context))
@@ -184,7 +188,8 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 		content = metaDataPlaceholderRegexp.ReplaceAllString(content, metadataContent)
 	}
 	// ================================================================================
-	content, rawBodyContent, cdPhReps, warnings := parseContentDirectives(Post, postId, content, config, resLoader)
+	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Post, postId, content, config, resLoader)
+	post.Errors = errs
 	post.FeedContent = rawBodyContent // store cleaned markdown for feed generation
 	var buf bytes.Buffer
 	context := parser.NewContext()
@@ -196,15 +201,20 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 	metaData := meta.Get(context)
 	if date, ok := metaData[metaDataKeyDate].(string); ok {
 		d, err := civil.ParseDate(date)
-		check(err)
+		if err != nil {
+			post.Errors = append(post.Errors, invalidDateErrorPrefix+strconv.Quote(date)+" (expected YYYY-MM-DD)")
+		}
 		post.Date = d
 	}
 	if time, ok := metaData[metaDataKeyTime].(string); ok {
+		fullTime := time
 		if len(time) == 5 {
-			time += ":00"
+			fullTime += ":00"
 		}
-		t, err := civil.ParseTime(time)
-		check(err)
+		t, err := civil.ParseTime(fullTime)
+		if err != nil {
+			post.Errors = append(post.Errors, "invalid time "+strconv.Quote(time)+" (expected HH:MM or HH:MM:SS)")
+		}
 		post.Time = t
 	}
 	rawTitle := ""
@@ -215,19 +225,9 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 		}
 		post.Title = title
 	}
-	tags := metaData[metaDataKeyTags]
-	if tags != nil {
-		ti := tags.([]interface{})
-		for _, v := range ti {
-			raw := strings.TrimSpace(v.(string))
-			if raw == "" {
-				continue
-			}
-			if !slices.Contains(post.Tags, raw) {
-				post.Tags = append(post.Tags, raw)
-			}
-		}
-	}
+	tags, tagErrs := parseTagsMetaData(metaData[metaDataKeyTags])
+	post.Tags = tags
+	post.Errors = append(post.Errors, tagErrs...)
 	collRefs, collWarnings := parseCollectionsMetaData(metaData)
 	post.Collections = collRefs
 	post.Warnings = append(post.Warnings, collWarnings...)
@@ -252,6 +252,35 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(rawBodyContent) + " " + strings.ToLower(strings.Join(post.Tags[:], " ")),
 	}
 	return post
+}
+
+func parseTagsMetaData(raw interface{}) (tags []string, errs []string) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]interface{})
+	if !ok {
+		return nil, []string{"tags: expected a list (one `- tag` per line)"}
+	}
+	for _, item := range items {
+		var tag string
+		switch v := item.(type) {
+		case nil:
+			continue
+		case string:
+			tag = strings.TrimSpace(v)
+		case int:
+			tag = strconv.Itoa(v)
+		default:
+			// the original text is lost at this point (e.g. `yes` -> true, `1.10` -> 1.1)
+			errs = append(errs, fmt.Sprintf("tags: \"%v\" is not a text value (wrap it in quotes)", v))
+			continue
+		}
+		if tag != "" && !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
+	}
+	return tags, errs
 }
 
 // toStringKeyMap normalizes a YAML-decoded map value: depending on the YAML library version,
@@ -359,7 +388,7 @@ func handleThumbnails(mediaDirPath string, config appConfig, thumbHandler imageT
 	}
 }
 
-func parseContentDirectives(ceType contentEntityType, ceId string, content string, config appConfig, resLoader resourceLoader) (string, string, map[string]string, []string) {
+func parseContentDirectives(ceType contentEntityType, ceId string, content string, config appConfig, resLoader resourceLoader) (string, string, map[string]string, []string, []string) {
 	rawBodyContent := metaDataPlaceholderRegexp.ReplaceAllString(content, "")
 	rawBodyContent = contentDirectivePlaceholderRegexp.ReplaceAllString(rawBodyContent, "")
 	rawBodyContent = whitespacePlaceholderRegexp.ReplaceAllString(rawBodyContent, " ")
@@ -368,6 +397,7 @@ func parseContentDirectives(ceType contentEntityType, ceId string, content strin
 	phReps := make(map[string]string)
 	var expListMedia []string
 	var warnings []string
+	var errs []string
 
 	// extract {cols}...{//} blocks first so inner {col}...{/} tokens don't get
 	// misinterpreted as generic wrap directives by wrapPlaceholderRegexp downstream
@@ -379,14 +409,14 @@ func parseContentDirectives(ceType contentEntityType, ceId string, content strin
 		content = strings.Replace(content, m[0], ph, 1)
 	}
 
-	content = processInnerDirectives(content, ceType, ceId, config, resLoader, phReps, &expListMedia, &warnings)
+	content = processInnerDirectives(content, ceType, ceId, config, resLoader, phReps, &expListMedia, &warnings, &errs)
 
 	for _, cb := range colsBlocks {
-		rendered := processColsBlock(cb, ceType, ceId, config, resLoader, phReps, &expListMedia, &warnings)
+		rendered := processColsBlock(cb, ceType, ceId, config, resLoader, phReps, &expListMedia, &warnings, &errs)
 		phReps[cb.ph] = rendered
 	}
 
-	return content, rawBodyContent, phReps, warnings
+	return content, rawBodyContent, phReps, warnings, errs
 }
 
 // resolveDirectiveMedia parses a media/with-media directive argument into rendered media items,
@@ -403,7 +433,24 @@ func resolveDirectiveMedia(mediaArg string, directive string, ceType contentEnti
 	return parseMediaFileNames(fileNames, ceType, ceId, config, isExplicit, captions)
 }
 
-func processInnerDirectives(content string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string) string {
+func parseDirectiveProps(propStr string, directive string, errs *[]string) map[string]string {
+	props := make(map[string]string)
+	for _, prop := range strings.Split(propStr, ",") {
+		prop = strings.TrimSpace(prop)
+		if prop == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(prop, "=")
+		if !ok {
+			*errs = append(*errs, fmt.Sprintf("malformed property \"%s\" in {%s} directive (expected: name=value)", prop, directive))
+			continue
+		}
+		props[strings.TrimSpace(key)] = strings.TrimSpace(val)
+	}
+	return props
+}
+
+func processInnerDirectives(content string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string, errs *[]string) string {
 	content = hashTagRegex.ReplaceAllStringFunc(content, func(match string) string {
 		tag := match[1:] // strip leading '#'; regex guarantees '#' + tag chars
 		return fmt.Sprintf(hashTagMarkdownReplacementFormat, tag, normalizeURIString(tag))
@@ -512,15 +559,7 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 				err := markdown.Convert([]byte(text), &buf)
 				check(err)
 				text = strings.TrimSpace(buf.String())
-				props := make(map[string]string)
-				if propStr != "" {
-					for _, pStr := range strings.Split(propStr, ",") {
-						prop := strings.Split(strings.TrimSpace(pStr), "=")
-						key := strings.TrimSpace(prop[0])
-						val := strings.TrimSpace(prop[1])
-						props[key] = val
-					}
-				}
+				props := parseDirectiveProps(propStr, directive, errs)
 				allMedia := resolveDirectiveMedia(mediaArg, directive, ceType, ceId, config, expListMedia, warnings)
 				var contentDirectiveMarkupBuffer bytes.Buffer
 				err = contentDirectiveTemplate.Execute(&contentDirectiveMarkupBuffer, contentDirectiveData{
@@ -540,15 +579,7 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 			placeholder := mp[0]
 			propStr := strings.Trim(mp[1], "()")
 			mediaArg := mp[2]
-			props := make(map[string]string)
-			if propStr != "" {
-				for _, pStr := range strings.Split(propStr, ",") {
-					prop := strings.Split(strings.TrimSpace(pStr), "=")
-					key := strings.TrimSpace(prop[0])
-					val := strings.TrimSpace(prop[1])
-					props[key] = val
-				}
-			}
+			props := parseDirectiveProps(propStr, "media", errs)
 			allMedia := resolveDirectiveMedia(mediaArg, "media", ceType, ceId, config, expListMedia, warnings)
 			if allMedia != nil {
 				inlineMediaTemplate := compileMediaTemplate(resLoader)
@@ -600,7 +631,7 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 	return content
 }
 
-func processColsBlock(cb colsBlock, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string) string {
+func processColsBlock(cb colsBlock, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string, errs *[]string) string {
 	weights, weightsErr := parseColsWeights(cb.weights)
 	if weightsErr != "" {
 		println(" - " + weightsErr + " for " + ceId + "; falling back to equal widths")
@@ -610,7 +641,7 @@ func processColsBlock(cb colsBlock, ceType contentEntityType, ceId string, confi
 	// pre-process inner directives on the whole cols body first so that nested
 	// {/} closers (e.g., from {with-media}...{/}) become UUID placeholders and
 	// don't confuse the {col}...{/} matcher's lazy quantifier downstream
-	inner := processInnerDirectives(cb.inner, ceType, ceId, config, resLoader, phReps, expListMedia, warnings)
+	inner := processInnerDirectives(cb.inner, ceType, ceId, config, resLoader, phReps, expListMedia, warnings, errs)
 
 	colMatches := colPlaceholderRegexp.FindAllStringSubmatch(inner, -1)
 	if len(colMatches) == 0 {
