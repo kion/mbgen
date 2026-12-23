@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +79,7 @@ func TestAdminCreateIsRolledBackWhileThereAreContentErrors(t *testing.T) {
 func TestAdminDeleteWorksWhileThereAreContentErrors(t *testing.T) {
 	config := newTestSite(t, map[string]string{
 		"posts/a.md":                badDatePost,
+		"deploy/post/a.html":        "A",
 		"posts/b.md":                "---\ndate: 2026-01-01\n---\n\nB",
 		"deploy/post/b.html":        "B",
 		"deploy/media/post/b/1.jpg": "fake",
@@ -88,6 +92,45 @@ func TestAdminDeleteWorksWhileThereAreContentErrors(t *testing.T) {
 			t.Errorf("%s must be deleted", path)
 		}
 	}
+}
+
+func TestAdminActionsWhileAnotherPostHasAMistake(t *testing.T) {
+	config := versionsTestSite(t)
+	writeTestFile(t, "posts/b.md", taggedPost("2026-13-45", "New-B"))
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=a", taggedPost("2026-01-01", "New-A")),
+		http.StatusOK, "New-A")
+	requireErrorsContaining(t, currentContentErrors(), "b.md: invalid date")
+	requireTexts(t, "deploy/index.html", "Old-C", "Old-B", "New-A")
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=b", taggedPost("2026-13-46", "New-B")),
+		http.StatusUnprocessableEntity, "only show up once the content errors are fixed:\n - "+filepath.Join("posts", "b.md")+": invalid date")
+	// not to be mixed up with the post
+	writeTestFile(t, "pages/b.md", "Text")
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=page&id=b", "New-B"), http.StatusOK, "New-B")
+
+	before := siteSnapshot(t)
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-create?type=post&id=n", ""),
+		http.StatusUnprocessableEntity, "nothing can be created until the content errors are fixed")
+	requireFiles(t, []string{"posts/n.md"}, false)
+	if !maps.Equal(before, siteSnapshot(t)) {
+		t.Error("nothing of a post reported as not created must be left in the site")
+	}
+	requireErrorsContaining(t, currentContentErrors(), "b.md: invalid date")
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=post&id=c", ""), http.StatusNoContent, "")
+	requireTexts(t, "deploy/index.html", "Old-B", "New-A")
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=post&id=b", ""), http.StatusNoContent, "")
+	requireTexts(t, "deploy/index.html", "New-A")
+	requireErrorsContaining(t, currentContentErrors())
+}
+
+func TestAdminEditOfPostThatWaitsForAnother(t *testing.T) {
+	config := versionsTestSite(t)
+	writeTestFile(t, "posts/n.md", taggedPost("2026-13-45", "New-N"))
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=a", taggedPost("2026-01-01", "New-A [x]({%post:n%})")),
+		http.StatusUnprocessableEntity, "n.md: invalid date")
+	requireTexts(t, "deploy/post/a.html", "Old-A")
 }
 
 func TestAdminDeployIsRefusedWhileThereAreContentErrors(t *testing.T) {
@@ -601,7 +644,136 @@ func TestWatchedPostDeleted(t *testing.T) {
 	deleteFile("posts/a.md")
 	waitForWatcher(t, watch)
 
-	requireFiles(t, []string{"deploy/post/a.html", "deploy/media/post/a/1.jpg"}, false)
+	requireFiles(t, []string{"deploy/post/a.html"}, false)
+	requireFiles(t, []string{"deploy/media/post/a/1.jpg"}, true)
+}
+
+// that's how Git changes a file
+func TestWatchedPostDeletedAndWrittenAgain(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                "---\ndate: 2026-01-01\n---\n\nFirst",
+		"deploy/media/post/a/1.jpg": "fake",
+	})
+	config.useThumbs = false
+	regenerate(config, getResourceLoader(config))
+	watch := watchPosts(t, config)
+
+	deleteFile("posts/a.md")
+	writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nSecond")
+	waitForWatcher(t, watch)
+
+	if !strings.Contains(readTestFile(t, "deploy/post/a.html"), "Second") {
+		t.Error("the post must be up to date")
+	}
+	requireFiles(t, []string{"deploy/media/post/a/1.jpg"}, true)
+}
+
+func TestWatchedImageDeletedAndWrittenAgain(t *testing.T) {
+	config := thumbsTestSite(t)
+	for _, dir := range []string{"deploy/media/post/a/", "deploy/media/shared/"} {
+		writeTestImage(t, dir+"1.jpg", 40, red, time.Now().Add(-time.Hour))
+		writeTestImage(t, dir+"1.jpg-old.jpg", 40, red, time.Now())
+	}
+	requireErrorsContaining(t, regenerate(config, getResourceLoader(config)))
+	watch := make(chan watchReloadData, 10)
+	for _, dir := range []string{"deploy/media/post/a/", "deploy/media/shared/"} {
+		// by the time the deletion is handled, the new file is there already
+		writeTestImage(t, dir+"1.jpg", 40, blue, time.Now())
+		event := dirWatchEvent{filePath: filepath.FromSlash(dir + "1.jpg"), op: dirWatchOpDelete}
+		if strings.Contains(dir, "shared") {
+			handleSharedMediaDirWatchEvent(event, config, getResourceLoader(config), watch)
+		} else {
+			handleContentEntityMediaDirWatchEvent(event, Post, "a", config, getResourceLoader(config), watch)
+		}
+		requireFiles(t, []string{dir + "1.jpg", dir + "1.jpg-old.jpg"}, true)
+		requireImageColor(t, dir+"1.jpg_10_thumb.jpg", blue)
+
+		deleteFile(dir + "1.jpg")
+		if strings.Contains(dir, "shared") {
+			handleSharedMediaDirWatchEvent(event, config, getResourceLoader(config), watch)
+		} else {
+			handleContentEntityMediaDirWatchEvent(event, Post, "a", config, getResourceLoader(config), watch)
+		}
+		requireFiles(t, []string{dir + "1.jpg_10_thumb.jpg"}, false)
+		requireFiles(t, []string{dir + "1.jpg-old.jpg"}, true)
+	}
+}
+
+func TestWatchedImagesInAnyDir(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText"})
+	config.useThumbs = false
+	for path, expected := range map[string]int{
+		"deploy/media/1.jpg":            0,
+		"deploy/media/own/1.jpg":        0,
+		"deploy/media/own/post/1.jpg":   0,
+		"deploy/media/post/1.jpg":       0,
+		"deploy/media/post/a/sub/1.jpg": 0,
+		"deploy/media/post/a/1.jpg":     1,
+		"deploy/media/page/x/1.jpg":     1,
+		"deploy/media/shared/1.jpg":     1,
+	} {
+		writeTestFile(t, path, "fake")
+		watch := make(chan watchReloadData, 5)
+		handleMediaDirWatchEvent(dirWatchEvent{filePath: filepath.FromSlash(path), op: dirWatchOpUpdate}, config, getResourceLoader(config), watch)
+		if len(watch) != expected {
+			t.Errorf("%s: expected %d message(s), got %d", path, expected, len(watch))
+		}
+	}
+}
+
+// the clean-up bar has to be updated
+func TestImagesWithoutPostAreNotified(t *testing.T) {
+	config := newTestSite(t, map[string]string{"deploy/media/post/gone/1.jpg": "fake"})
+	watch := make(chan watchReloadData, 1)
+	handleContentEntityMediaDirWatchEvent(dirWatchEvent{filePath: "deploy/media/post/gone/2.jpg", op: dirWatchOpDelete},
+		Post, "gone", config, getResourceLoader(config), watch)
+	if received := waitForWatcher(t, watch); len(received) != 1 {
+		t.Errorf("expected one message, got %+v", received)
+	}
+}
+
+func TestReplacedPostIsNotReportedAsDeleted(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText"})
+	watch := make(chan watchReloadData, 1)
+	handleMdContentDirWatchEvent(dirWatchEvent{filePath: filepath.Join("posts", "a.md"), op: dirWatchOpDelete},
+		Post, "a", config, getResourceLoader(config), watch)
+	// the browser leaves the page of a deleted post
+	if received := waitForWatcher(t, watch); len(received) != 1 || received[0].Op != dirWatchOpUpdate {
+		t.Errorf("expected an update, got %+v", received)
+	}
+}
+
+func TestWatchedImageIsReportedOnceItIsComplete(t *testing.T) {
+	newTestSite(t, map[string]string{"media/post/a/1.jpg": "old"})
+	events := make(chan dirWatchEvent, 100)
+	go watchDirForChanges("media", thumbImageFileExtensions, true, func(dwEvent dirWatchEvent) { events <- dwEvent })
+	time.Sleep(100 * time.Millisecond)
+
+	for path, expectedOp := range map[string]dirWatchOp{"media/post/a/1.jpg": dirWatchOpUpdate, "media/post/a/2.jpg": dirWatchOpCreate} {
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			if _, err := file.WriteString("part"); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = file.Close()
+		var received []dirWatchEvent
+		for waiting := true; waiting; {
+			select {
+			case event := <-events:
+				received = append(received, event)
+			case <-time.After(500 * time.Millisecond):
+				waiting = false
+			}
+		}
+		if len(received) != 1 || received[0].op != expectedOp || filepath.ToSlash(received[0].filePath) != path {
+			t.Errorf("%s: expected one %q event, got %+v", path, expectedOp, received)
+		}
+	}
 }
 
 func TestWatchedImageMovedAway(t *testing.T) {
@@ -722,12 +894,160 @@ func TestAdminMediaDeleteRequiresFileName(t *testing.T) {
 	requireFiles(t, []string{"deploy/media/post/a/1.mp4"}, true)
 }
 
+func TestAdminMediaDeleteOnlyDeletesTheFileAndItsThumbnails(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                              "---\ndate: 2026-01-01\n---\n\nText",
+		"deploy/media/post/a/1.jpg":               "fake",
+		"deploy/media/post/a/1.jpg_480_thumb.jpg": "fake",
+		"deploy/media/post/a/1.jpg-old.jpg":       "fake",
+	})
+	config.useThumbs = false
+	requireResponse(t, adminRequest(t, config, http.MethodDelete, "/admin-media?type=post&id=a&fileName=1.jpg", ""), http.StatusResetContent, "")
+	requireFiles(t, []string{"deploy/media/post/a/1.jpg", "deploy/media/post/a/1.jpg_480_thumb.jpg"}, false)
+	requireFiles(t, []string{"deploy/media/post/a/1.jpg-old.jpg"}, true)
+}
+
+func TestAdminMediaDeleteOfLastImageNextToAnotherFile(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                  "---\ndate: 2026-01-01\n---\n\nText {media}",
+		"deploy/media/post/a/1.jpg":   "fake",
+		"deploy/media/post/a/doc.pdf": "",
+	})
+	config.useThumbs = false
+	requireErrorsContaining(t, generateSite(config))
+	requireResponse(t, adminRequest(t, config, http.MethodDelete, "/admin-media?type=post&id=a&fileName=1.jpg", ""), http.StatusResetContent, "")
+	requireFiles(t, []string{"deploy/media/post/a/doc.pdf"}, true)
+	if strings.Contains(readTestFile(t, "deploy/post/a.html"), "1.jpg") {
+		t.Error("the image must be gone from the page")
+	}
+}
+
+func TestAdminDeployUploadsTheSite(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync is not installed")
+	}
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nNew text", "live/old.html": ""})
+	live, err := filepath.Abs("live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.deployPath = live
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-deploy", ""), http.StatusOK, "")
+	if !strings.Contains(readTestFile(t, "live/post/a.html"), "New text") {
+		t.Error("the current version must be uploaded")
+	}
+}
+
+func TestAdminDeployIsRefusedWhileThereIsLeftoverMedia(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText", "deploy/media/post/gone/1.mp4": ""})
+	config.deployPath = "www"
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-deploy", ""),
+		http.StatusUnprocessableEntity, "deploy/media/post/gone: ")
+	if pathExists("www") {
+		t.Error("nothing must be deployed")
+	}
+}
+
+func TestLeftoverMediaCanBeDeletedInBothModes(t *testing.T) {
+	for _, admin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("admin=%v", admin), func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                     "---\ndate: 2026-01-01\n---\n\nText",
+				"deploy/media/post/a/1.mp4":      "",
+				"deploy/media/post/gone/1.mp4":   "",
+				"deploy/media/page/a/1.mp4":      "",
+				"deploy/media/shared/1.mp4":      "",
+				"deploy/media/post/my dir/1.mp4": "",
+			})
+			var watch chan watchReloadData
+			if !admin {
+				watch = make(chan watchReloadData)
+				defer close(watch)
+			}
+			mux := newServeMux("localhost:0", admin, watch, config, getResourceLoader(config))
+			request := func(method string, url string) *httptest.ResponseRecorder {
+				recorder := httptest.NewRecorder()
+				mux.ServeHTTP(recorder, httptest.NewRequest(method, url, nil))
+				return recorder
+			}
+			requireResponse(t, request(http.MethodGet, "/clean-up"), http.StatusOK,
+				`[{"type":"page","id":"a","dir":"deploy/media/page/a"},{"type":"post","id":"gone","dir":"deploy/media/post/gone"},{"type":"post","id":"my dir","dir":"deploy/media/post/my dir"}]`)
+
+			for _, query := range []string{"type=post&id=a", "type=post&id=..%2Fshared", "type=post&id=", "type=&id=shared", "type=post&id=.", "type=post&id=missing"} {
+				requireResponse(t, request(http.MethodDelete, "/clean-up?"+query), http.StatusConflict, "")
+			}
+			// a link or a form on any other site can send these
+			request(http.MethodPost, "/clean-up?type=post&id=gone")
+			requireFiles(t, []string{"deploy/media/post/a/1.mp4", "deploy/media/post/gone/1.mp4", "deploy/media/page/a/1.mp4", "deploy/media/shared/1.mp4", "posts/a.md"}, true)
+
+			requireResponse(t, request(http.MethodDelete, "/clean-up?type=post&id=gone"), http.StatusNoContent, "")
+			requireResponse(t, request(http.MethodDelete, "/clean-up?type=page&id=a"), http.StatusNoContent, "")
+			requireResponse(t, request(http.MethodDelete, "/clean-up?type=post&id=my%20dir"), http.StatusNoContent, "")
+			requireFiles(t, []string{"deploy/media/post/gone/1.mp4", "deploy/media/page/a/1.mp4", "deploy/media/post/my dir/1.mp4"}, false)
+			requireFiles(t, []string{"deploy/media/post/a/1.mp4"}, true)
+			requireResponse(t, request(http.MethodGet, "/clean-up"), http.StatusOK, "[]")
+		})
+	}
+}
+
+func TestLeftoverMediaFilesCanBeReviewed(t *testing.T) {
+	for _, admin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("admin=%v", admin), func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                                        "---\ndate: 2026-01-01\n---\n\nText",
+				"deploy/media/post/a/1.jpg":                         "",
+				"deploy/media/shared/1.jpg":                         "",
+				"deploy/media/post/c#1/1.jpg":                       "",
+				"deploy/media/post/c#1/1.jpg_480_thumb.jpg":         "",
+				"deploy/media/post/c#1/2.mp4":                       "",
+				"deploy/media/post/c#1/notes.pdf":                   "",
+				"deploy/media/post/c#1/originals/50% 1.PNG":         "",
+				"deploy/media/post/c#1/2.jpg_480_thumb.jpg":         "",
+				"deploy/media/post/c#1/cat_300_thumb.jpg":           "",
+				"deploy/media/post/only-thumbs/1.jpg_480_thumb.jpg": "",
+			})
+			var watch chan watchReloadData
+			if !admin {
+				watch = make(chan watchReloadData)
+				defer close(watch)
+			}
+			mux := newServeMux("localhost:0", admin, watch, config, getResourceLoader(config))
+			request := func(url string) *httptest.ResponseRecorder {
+				recorder := httptest.NewRecorder()
+				mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
+				return recorder
+			}
+			response := request("/clean-up/files?type=post&id=c%231")
+			requireResponse(t, response, http.StatusOK, "")
+			var files []leftoverFile
+			if err := json.Unmarshal(response.Body.Bytes(), &files); err != nil {
+				t.Fatal(err)
+			}
+			base := "/media/post/c%231/"
+			expected := []leftoverFile{
+				{Name: "1.jpg", Kind: "image", Uri: base + "1.jpg", PreviewUri: base + "1.jpg_480_thumb.jpg"},
+				{Name: "2.mp4", Kind: "video", Uri: base + "2.mp4", PreviewUri: base + "2.mp4"},
+				{Name: "cat_300_thumb.jpg", Kind: "image", Uri: base + "cat_300_thumb.jpg", PreviewUri: base + "cat_300_thumb.jpg"},
+				{Name: "notes.pdf", Kind: "other", Uri: base + "notes.pdf", PreviewUri: base + "notes.pdf"},
+				{Name: "originals/50% 1.PNG", Kind: "image", Uri: base + "originals/50%25%201.PNG", PreviewUri: base + "originals/50%25%201.PNG"},
+			}
+			if !slices.Equal(files, expected) {
+				t.Errorf("expected:\n%v\ngot:\n%v", expected, files)
+			}
+
+			for _, query := range []string{"type=post&id=a", "type=post&id=..%2Fshared", "type=post&id=", "type=&id=shared", "type=post&id=missing", "type=post&id=only-thumbs"} {
+				requireResponse(t, request("/clean-up/files?"+query), http.StatusConflict, "")
+			}
+		})
+	}
+}
+
 func TestStickyBarsScriptComesBeforeTheScriptsUsingIt(t *testing.T) {
 	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText"})
 	requireErrorsContaining(t, generateSite(config))
 	content := adminRequest(t, config, http.MethodGet, "/post/a.html", "").Body.String()
 	last := -1
-	for _, function := range []string{"function showLinkBar(", "function updateContentErrorBar(", "function adminDelete("} {
+	for _, function := range []string{"function addStickyBar(", "function showLinkBar(", "function updateContentErrorBar(", "function updateCleanUpBar(", "function adminDelete("} {
 		if strings.Count(content, function) != 1 {
 			t.Errorf("expected %q once", function)
 		}

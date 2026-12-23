@@ -37,6 +37,17 @@ func buildDeployOptions(source string, destination string, destPathSeparator run
 	)
 }
 
+func uploadSite(config appConfig) {
+	destination := config.deployPath
+	if config.deployHost != "" {
+		destination = config.deployHost + ":" + destination
+		if config.deployUsername != "" {
+			destination = config.deployUsername + "@" + destination
+		}
+	}
+	rsyncDeploy(destination)
+}
+
 func rsyncDeploy(destination string) {
 	if !dirExists(deployDirName) {
 		sprintln("deploy dir does not exist - make sure to run the `mbgen generate` command first")

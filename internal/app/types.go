@@ -418,6 +418,8 @@ type post struct {
 	Warnings        []string // content-directive warnings (malformed captions, unparsed directives)
 	Errors          []string // content mistakes that prevent the site from being generated
 	skipProcessing  bool
+	// kept for feeds, because the file may have a newer version than the one that is shown
+	rawContent string
 	// site-wide "<collection-uri>/<item-uri>" -> distinct referencing post count,
 	// populated during processing (from the aggregated collections model) for footer rendering
 	collItemPostCnt map[string]int
@@ -589,8 +591,6 @@ type dirWatchEvent struct {
 	filePath         string
 	originalFilePath *string
 	op               dirWatchOp
-	// the file still exists somewhere else (e.g. in the trash), so it may come back
-	movedAway bool
 }
 
 type dirWatchHandler func(dwEvent dirWatchEvent)

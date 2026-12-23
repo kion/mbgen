@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -502,9 +503,14 @@ var siteUpdateLock sync.Mutex
 func generateSite(config appConfig) []string {
 	clearTemplateCaches()
 	resLoader := getResourceLoader(config)
-	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, false)
-	lastContentErrors.Store(errs)
-	if len(errs) > 0 {
+	processOriginalMediaFiles(config, false)
+	processImgThumbnails(sharedMediaPath(), config)
+	pages := parsePages(config, resLoader, processImgThumbnails, false)
+	posts, postFiles := parsePostFiles(config, resLoader, processImgThumbnails, false)
+	pages, posts, update := contentToShow(pages, posts, postFiles, config, true)
+	// without the leftover media, which has its own bar, and holds nothing up while the site is being served
+	lastContentErrors.Store(update.errs)
+	if errs := slices.Concat(update.errs, leftoverMediaErrors()); len(errs) > 0 {
 		return errs
 	}
 
@@ -523,17 +529,47 @@ func generateSite(config appConfig) []string {
 	return nil
 }
 
-// regenerate reflects content changes while the site is being served;
-// a content error must not stop the server, so the last good version of the site stays in place then.
 func regenerate(config appConfig, resLoader resourceLoader) []string {
+	return updateSite(config, resLoader).errs
+}
+
+// updateSite reflects content changes while the site is being served;
+// a content error must not stop the server, so the last good version of the content stays in place then.
+func updateSite(config appConfig, resLoader resourceLoader) siteUpdate {
+	return updateServedSite(config, resLoader, false)
+}
+
+// updateSiteIfValid is for changes that are undone if there is any mistake: nothing of them may be shown then.
+func updateSiteIfValid(config appConfig, resLoader resourceLoader) siteUpdate {
+	return updateServedSite(config, resLoader, true)
+}
+
+func updateServedSite(config appConfig, resLoader resourceLoader, allOrNothing bool) siteUpdate {
 	clearTemplateCaches()
-	pages, posts, errs := parseContent(config, resLoader, processImgThumbnails, true)
-	reportContentErrors(errs)
-	if len(errs) > 0 {
-		return errs
+	processImgThumbnails(sharedMediaPath(), config)
+	pages := parsePages(config, resLoader, processImgThumbnails, true)
+	posts, postFiles := parsePostFiles(config, resLoader, processImgThumbnails, true)
+	shownPages, shownPosts, update := contentToShow(pages, posts, postFiles, config, allOrNothing)
+	if len(update.errs) > 0 {
+		// cached entries are assumed to have their own page written already,
+		// but the ones parsed just now may not get written because of a mistake,
+		// or a post may lack the link to its meta collection, because the page of that collection is left out
+		for _, p := range pages {
+			if !p.skipProcessing {
+				removeContentEntityFromCache(Page, p.Id+markdownFileExtension)
+			}
+		}
+		for _, p := range posts {
+			if !p.skipProcessing {
+				removeContentEntityFromCache(Post, p.Id+markdownFileExtension)
+			}
+		}
 	}
-	generateOutput(pages, posts, config, resLoader)
-	return nil
+	reportContentErrors(update)
+	if !update.waiting {
+		generateOutput(shownPages, shownPosts, config, resLoader)
+	}
+	return update
 }
 
 func generateOutput(pages []page, posts []post, config appConfig, resLoader resourceLoader) {
@@ -563,11 +599,10 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 		})
 	pStats.genCnt = generatedCnt
 	removeStaleListPages(currentFiles)
-	removeStaleFeeds(config, currentFiles)
+	removeStaleFeedAndSearchFiles(currentFiles)
 	removeOldFileOfHomePage(config)
-	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
-		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
-	processImgThumbnails(sharedMediaDirPath, config)
+	deleteGeneratedLeftovers()
+	deleteUnusedThumbnails(config)
 	handleStats(pStats)
 	// surface content-directive warnings at the very end so they are not buried
 	// under the per-file "generated file:" output
@@ -582,14 +617,14 @@ func removeStaleListPages(currentFiles map[string]struct{}) {
 	}
 }
 
-// removeStaleFeeds deletes the feeds that were not generated because there are no posts left.
-// Feeds that are not enabled are left alone, since they may be the user's own files.
-func removeStaleFeeds(config appConfig, currentFiles map[string]struct{}) {
-	for format, fileName := range feedFileNames {
+// removeStaleFeedAndSearchFiles deletes the files that are not generated anymore,
+// because the feature is not enabled, or because there are no posts left:
+// they still have the text of deleted posts.
+func removeStaleFeedAndSearchFiles(currentFiles map[string]struct{}) {
+	for _, fileName := range slices.Concat([]string{searchPageFileName, searchIndexFileName}, slices.Sorted(maps.Values(feedFileNames))) {
 		path := filepath.Join(deployDirName, fileName)
-		if _, ok := currentFiles[path]; !ok && slices.Contains(config.generateFeeds, format) && fileExists(path) {
-			deleteFile(path)
-			println(" - deleted feed without posts: " + path)
+		if _, ok := currentFiles[path]; !ok && deleteIfExists(path) {
+			println(" - deleted file that is no longer generated: " + path)
 		}
 	}
 }
@@ -734,10 +769,8 @@ func generateFeeds(posts []post, listPages listPageLinks, config appConfig, hand
 		if len(mediaFileNames) > 0 {
 			mediaList := parseMediaFileNames(mediaFileNames, Post, p.Id, config, false, nil)
 
-			// read original markdown content to find first image reference
-			rawContent := getRawPostContent(p.Id)
-			if rawContent != "" {
-				firstImage := getFirstImageFromContent(rawContent, mediaList, config)
+			if p.rawContent != "" {
+				firstImage := getFirstImageFromContent(p.rawContent, mediaList, config)
 				if firstImage != nil {
 					// prefer smallest thumbnail over original
 					imageUri := getSmallestThumbnailOrOriginal(*firstImage)
@@ -1026,16 +1059,6 @@ func getFirstImageFromContent(content string, mediaList []media, config appConfi
 	}
 
 	return firstSharedExplicit // priority 3, or nil
-}
-
-// getRawPostContent reads the original markdown content of a post file
-func getRawPostContent(postId string) string {
-	postFilePath := filepath.Join(markdownPostsDirName, postId+markdownFileExtension)
-	data, err := os.ReadFile(postFilePath)
-	if err != nil {
-		return ""
-	}
-	return string(data)
 }
 
 func buildTemplateConfigMap(config appConfig) map[string]any {

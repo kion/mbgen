@@ -2,6 +2,8 @@ package app
 
 import (
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,7 +28,7 @@ func TestLinksToMissingContent(t *testing.T) {
 		"existing":            {"[x]({%post:b%}) [y](/post/b.html#part) [z]({%page:p%}) [w](https://example.com/page/p.html)", nil},
 		"itself":              {"[x]({%post:a%})", nil},
 		"another site":        {"[x](https://example.org/post/gone.html) [y](//example.org/post/gone.html)", nil},
-		"other addresses":     {"[x](/posts/2.html) [y](/tags/gone/) [z](/media/post/gone/1.jpg) [w](/res/post/gone.html) [v](/)", nil},
+		"other addresses":     {"[x](/posts/2.html) [y](/tags/gone/) [w](/res/post/gone.html) [v](/)", nil},
 		"in code":             {"`[x]({%post:gone%})`\n\n```\n[x](/post/gone.html)\n```", nil},
 		"address, not a link": {"{%post:gone%}", nil},
 	} {
@@ -205,4 +207,96 @@ func TestAdminDeleteNamesTheHomePageThatLinksToIt(t *testing.T) {
 	requireErrorsContaining(t, generateSite(config))
 	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=post&id=a", ""),
 		http.StatusConflict, `[{"title":"About","url":"/"}]`)
+}
+
+func TestImagesOfOtherContent(t *testing.T) {
+	const hint = " (files used in more than one place belong in deploy/media/shared/)"
+	const ofPost = `uses "/media/post/b/1.jpg", which belongs to post "b"` + hint
+	for name, test := range map[string]struct {
+		body     string
+		expected []string
+	}{
+		"image":                {"![x](/media/post/b/1.jpg)", []string{ofPost}},
+		"link":                 {"[x](/media/post/b/1.jpg)", []string{ofPost}},
+		"full address":         {"![x](https://example.com/media/post/b/1.jpg)", []string{ofPost}},
+		"relative":             {"![x](../media/post/b/1.jpg)", []string{ofPost}},
+		"relative to the home": {"![x](media/post/b/1.jpg)", []string{ofPost}},
+		"through its own dir":  {"![x](/media/post/a/../b/1.jpg)", []string{ofPost}},
+		"encoded":              {"![x](/media/post/a/%2e%2e/%62/1.jpg)", []string{ofPost}},
+		"query":                {"![x](/media/post/b/1.jpg?x#y)", []string{ofPost}},
+		"directive":            {"{media:../b/1.jpg}", []string{ofPost}},
+		"without extension":    {"{media:../b/1}", []string{ofPost}},
+		"wrapping directive":   {"{with-media:../b/1.jpg}text{/}", []string{ofPost}},
+		"thumbnail":            {"![x](/media/post/b/1.jpg_480_thumb.jpg)", []string{ofPost}},
+		"several times":        {"![x](/media/post/b/1.jpg) {media:../b/1.jpg}", []string{ofPost}},
+		"backslashes":          {`{media:..\b\1.jpg}`, []string{ofPost}},
+		"several files": {"![x](/media/post/b/1.jpg) ![y](/media/post/b/2.mp4)",
+			[]string{ofPost, `uses "/media/post/b/2.mp4", which belongs to post "b"` + hint}},
+		"missing post":      {"![x](/media/post/gone/1.jpg)", []string{`uses "/media/post/gone/1.jpg", which belongs to post "gone"` + hint}},
+		"page":              {"![x](/media/page/p/1.jpg)", []string{`uses "/media/page/p/1.jpg", which belongs to page "p"` + hint}},
+		"page with same ID": {"![x](/media/page/a/1.jpg)", []string{`uses "/media/page/a/1.jpg", which belongs to page "a"` + hint}},
+
+		"own":           {"![x](/media/post/a/1.jpg) ![y](../media/post/a/1.jpg) {media}", nil},
+		"shared":        {"{media:shared.jpg} ![x](/media/shared/shared.jpg) {media:../../shared/shared.jpg}", nil},
+		"in code":       {"`![x](/media/post/b/1.jpg)`\n\n```\n<img src=\"/media/post/b/1.jpg\">\n```", nil},
+		"just text":     {"/media/post/b/1.jpg", nil},
+		"another site":  {"![x](https://example.org/media/post/b/1.jpg)", nil},
+		"other address": {"![x](/res/media/post/b/1.jpg) [y](/media/postcards/b/1.jpg)", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                     "---\ndate: 2026-01-01\n---\n\n" + test.body,
+				"posts/b.md":                     "---\ndate: 2026-01-02\n---\n\nText",
+				"pages/p.md":                     "Text",
+				"deploy/media/post/a/1.jpg":      "fake",
+				"deploy/media/post/b/1.jpg":      "fake",
+				"deploy/media/shared/shared.jpg": "fake",
+			})
+			config.useThumbs = false
+			config.siteBaseURL = "https://example.com"
+			var expected []string
+			for _, err := range test.expected {
+				expected = append(expected, filepath.Join("posts", "a.md")+": "+err)
+			}
+			if errs := generateSite(config); !slices.Equal(errs, expected) {
+				t.Errorf("expected %q, got %q", expected, errs)
+			}
+		})
+	}
+}
+
+func TestThumbnailsOfOtherContentAreNotListedSeparately(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"pages/p.md":                "{media:../../post/b/1.jpg}",
+		"posts/b.md":                "---\ndate: 2026-01-02\n---\n\nText",
+		"deploy/media/post/b/1.jpg": "fake",
+		"deploy/media/post/b/1.jpg_480_thumb.jpg": "fake",
+	})
+	config.useThumbs = false
+	requireErrorsContaining(t, generateSite(config), `pages/p.md: uses "/media/post/b/1.jpg", which belongs to post "b"`)
+}
+
+func TestImagesOfCollectionItems(t *testing.T) {
+	for image, expected := range map[string][]string{
+		"1.jpg":               nil,
+		"../b/1.jpg":          {`posts/a.md: uses "/media/post/b/1.jpg", which belongs to post "b"`},
+		"../b/1":              {`posts/a.md: uses "/media/post/b/1.jpg", which belongs to post "b"`},
+		"../post/b/1.jpg":     {`posts/a.md: uses "/media/post/b/1.jpg", which belongs to post "b"`},
+		"s.jpg":               nil,
+		"../shared/s.jpg":     nil,
+		"../../shared/s":      nil,
+		"[1.jpg, ../b/1.jpg]": {`posts/a.md: uses "/media/post/b/1.jpg", which belongs to post "b"`},
+	} {
+		t.Run(image, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                "---\ndate: 2026-01-01\ncollections:\n  Games:\n    - One: " + image + "\n---\n\nText",
+				"posts/b.md":                "---\ndate: 2026-01-02\ncollections:\n  Games:\n    - One: 1.jpg\n---\n\nText",
+				"pages/p.md":                "{collection:games}",
+				"deploy/media/post/b/1.jpg": "fake",
+				"deploy/media/shared/s.jpg": "fake",
+			})
+			config.useThumbs = false
+			requireErrorsContaining(t, generateSite(config), expected...)
+		})
+	}
 }

@@ -21,6 +21,37 @@ function stickyBars() {
     return barsEl;
 }
 
+function updateBars() {
+    updateContentErrorBar();
+    updateCleanUpBar();
+}
+
+function addStickyBar(className, title, hint, onClose) {
+    const barEl = document.createElement('section');
+    barEl.className = className;
+    barEl.innerHTML =
+        '<div class="caption">' +
+            '<span class="title"></span>' +
+            '<button class="close" title="Close"><i class="fa-solid fa-xmark"></i></button>' +
+        '</div>' +
+        '<div class="details">' +
+            '<span class="hint"></span>' +
+            '<ul></ul>' +
+        '</div>';
+    // not innerHTML: titles are the user's text
+    barEl.getElementsByClassName('title')[0].textContent = title;
+    barEl.getElementsByClassName('hint')[0].textContent = hint;
+    barEl.getElementsByClassName('close')[0].onclick = onClose;
+    stickyBars().appendChild(barEl);
+    return barEl;
+}
+
+function removeStickyBars(className) {
+    Array.from(stickyBars().getElementsByClassName(className)).forEach(function(barEl) {
+        barEl.remove();
+    });
+}
+
 // Stored by the browser, since the bar has to stay while its links are followed.
 function showLinkBar(id, title, hint, links) {
     const bars = loadLinkBars();
@@ -41,25 +72,11 @@ function loadLinkBars() {
 }
 
 function renderLinkBars() {
-    const barsEl = stickyBars();
-    Array.from(barsEl.getElementsByClassName('link-bar')).forEach(function(barEl) {
-        barEl.remove();
-    });
+    removeStickyBars('link-bar');
     Object.entries(loadLinkBars()).forEach(function([id, bar]) {
-        const barEl = document.createElement('section');
-        barEl.className = 'link-bar';
-        barEl.innerHTML =
-            '<div class="caption">' +
-                '<span class="title"></span>' +
-                '<button class="close" title="Close"><i class="fa-solid fa-xmark"></i></button>' +
-            '</div>' +
-            '<div class="details">' +
-                '<span class="hint"></span>' +
-                '<ul></ul>' +
-            '</div>';
-        // not innerHTML: titles are the user's text
-        barEl.getElementsByClassName('title')[0].textContent = bar.title;
-        barEl.getElementsByClassName('hint')[0].textContent = bar.hint;
+        const barEl = addStickyBar('link-bar', bar.title, bar.hint, function() {
+            closeLinkBar(id);
+        });
         const listEl = barEl.getElementsByTagName('ul')[0];
         bar.links.forEach(function(link) {
             const linkEl = document.createElement('a');
@@ -69,9 +86,5 @@ function renderLinkBars() {
             itemEl.appendChild(linkEl);
             listEl.appendChild(itemEl);
         });
-        barEl.getElementsByClassName('close')[0].onclick = function() {
-            closeLinkBar(id);
-        };
-        barsEl.appendChild(barEl);
     });
 }

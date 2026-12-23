@@ -82,6 +82,35 @@ func TestDeployDeletesDirsThatNoLongerExist(t *testing.T) {
 	}
 }
 
+func TestDeployGeneratesFirst(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync is not installed")
+	}
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":              "---\ndate: 2026-01-01\n---\n\nNew text",
+		"deploy/post/a.html":      "old text",
+		"deploy/post/gone.html":   "deleted since",
+		"live/post/gone.html":     "deleted since",
+		"live/somewhere/else.txt": "",
+	})
+	live, err := filepath.Abs("live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.deployPath = live
+	_deploy(config)
+	if !strings.Contains(readTestFile(t, "live/post/a.html"), "New text") {
+		t.Error("the site must be generated before it's deployed")
+	}
+	requireFiles(t, []string{"live/post/gone.html"}, false)
+}
+
+func TestDeployWithoutPathGeneratesNothing(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText"})
+	_deploy(config)
+	requireFiles(t, []string{"deploy/index.html"}, false)
+}
+
 // a visitor of the live site must not see a page whose images are already deleted
 func TestDeployDeletesOnlyAfterEverythingIsUploaded(t *testing.T) {
 	if _, err := exec.LookPath("rsync"); err != nil {

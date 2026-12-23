@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.11"
+	appVersion                                  = "2.0.12"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -115,7 +115,7 @@ const (
 	websocketProtocol                           = "ws://"
 	websocketPath                               = "/--ws--"
 	websocketPingPeriod                         = 60 * time.Second
-	movedFileCheckDelay                         = 200 * time.Millisecond
+	fileSettleDelay                             = 200 * time.Millisecond
 	jsOpeningTag                                = "<script type='text/javascript'>"
 	jsClosingTag                                = "</script>"
 	styleOpeningTag                             = "<style>"
@@ -138,7 +138,7 @@ var (
 		feedFormatJSON: feedFileNameJSON,
 	}
 	defaultThumbSizes                    = /* const */ []int{480, 960}
-	thumbImgFileNameRegexp               = /* const */ regexp.MustCompile(`_(\d+)` + thumbImgFileSuffix)
+	thumbImgFileNameRegexp               = /* const */ regexp.MustCompile(`(?i)^(.+\.(?:jpe?g|png))_(\d+)` + thumbImgFileSuffix + `\.(?:jpe?g|png)$`)
 	imageFileExtensions                  = /* const */ []string{".jpg", ".jpeg", ".png", ".gif"}
 	thumbImageFileExtensions             = /* const */ []string{".jpg", ".jpeg", ".png"}
 	videoFileExtensions                  = /* const */ []string{".mp4", ".mkv", ".mov"}
@@ -178,6 +178,8 @@ var (
 	hashTagRegex                     = /* const */ regexp.MustCompile(`^#[\p{L}\d][\p{L}\d_-]*`)
 	numericEntityRegexp              = /* const */ regexp.MustCompile(`^#(\d+|[xX][\da-fA-F]+);`)
 	linkRegexp                       = /* const */ regexp.MustCompile(`(?s)<a href="([^"]*)"[^>]*>(.*?)</a>`)
+	addressRegexp                    = /* const */ regexp.MustCompile(`(?:href|src)="([^"]*)"`)
+	mediaPathRegexp                  = /* const */ regexp.MustCompile(`^/` + mediaDirName + `/(page|post)/([^/]+)/`)
 	contentPathRegexp                = /* const */ regexp.MustCompile(`^/(page|post)/([^/]+)\.html$`)
 	relativeURLHrefRegexp            = /* const */ regexp.MustCompile(`href="(/[^"]*)"`)
 	// unparsedDirectiveRegexp matches a single leftover `{...}` directive (no nested braces or
@@ -199,6 +201,9 @@ var stickyBarsJS string
 
 //go:embed inject-js/content-errors.js
 var contentErrorsJS string
+
+//go:embed inject-js/clean-up.js
+var cleanUpJS string
 
 //go:embed inject-js/search.js
 var searchJS string

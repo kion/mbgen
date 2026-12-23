@@ -47,25 +47,10 @@ func newMarkdown(extensions ...goldmark.Extender) goldmark.Markdown {
 	)
 }
 
-func parseContent(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]page, []post, []string) {
-	pages := parsePages(config, resLoader, thumbHandler, useCache)
-	posts := parsePosts(config, resLoader, thumbHandler, useCache)
-	errs := contentErrors(pages, posts, config)
-	if len(errs) > 0 {
-		// cached entries are assumed to have their own page written already,
-		// but nothing is going to be written for the ones parsed just now
-		for _, p := range pages {
-			if !p.skipProcessing {
-				removeContentEntityFromCache(Page, p.Id+markdownFileExtension)
-			}
-		}
-		for _, p := range posts {
-			if !p.skipProcessing {
-				removeContentEntityFromCache(Post, p.Id+markdownFileExtension)
-			}
-		}
-	}
-	return pages, posts, errs
+func parseContent(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler) ([]page, []post, []string) {
+	pages := parsePages(config, resLoader, thumbHandler, false)
+	posts := parsePosts(config, resLoader, thumbHandler, false)
+	return pages, posts, contentErrors(pages, posts, config)
 }
 
 func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
@@ -107,9 +92,18 @@ func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 }
 
 func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []post {
+	posts, postFiles := parsePostFiles(config, resLoader, thumbHandler, useCache)
+	sortPosts(posts, postFiles, config)
+	resolveCollectionMedia(posts, config)
+	return posts
+}
+
+// parsePostFiles leaves out what depends on the other posts:
+// some of them may still be replaced by an older version.
+func parsePostFiles(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]post, map[string]os.FileInfo) {
 	markdownPostFiles := listMarkdownFiles(markdownPostsDirName)
 	if len(markdownPostFiles) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	sort.Slice(markdownPostFiles, func(i, j int) bool {
@@ -147,11 +141,7 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 		posts = append(posts, post)
 	}
 
-	sortPosts(posts, postFiles, config)
-
-	resolveCollectionMedia(posts, config)
-
-	return posts
+	return posts, postFiles
 }
 
 func parsePage(pageId string, content string, config appConfig, resLoader resourceLoader) page {
@@ -193,7 +183,7 @@ func parsePage(pageId string, content string, config appConfig, resLoader resour
 }
 
 func parsePost(postId string, content string, config appConfig, resLoader resourceLoader) post {
-	post := post{Id: postId}
+	post := post{Id: postId, rawContent: content}
 	// ================================================================================
 	// replace metadata tabs with two spaces to avoid markdown parsing issues
 	// ================================================================================
@@ -911,7 +901,7 @@ func buildMediaItem(mediaFileName string, uriSubPath string, dirSubPath string, 
 				deployDirName, os.PathSeparator,
 				mediaDirName, os.PathSeparator,
 				dirSubPath, os.PathSeparator, thumbFile)
-			if fileExists(thumbFilePath) {
+			if config.useThumbs && fileExists(thumbFilePath) {
 				thumbs = append(thumbs, thumb{Uri: "/" + mediaDirName + "/" + uriSubPath + "/" + thumbFile, Size: thSize})
 			} else {
 				thumbs = append(thumbs, thumb{Uri: mediaUri, Size: thSize})

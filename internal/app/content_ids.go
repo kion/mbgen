@@ -45,6 +45,26 @@ func contentMediaDirPath(ceType contentEntityType, id string) string {
 	return filepath.Join(deployDirName, mediaDirName, strings.ToLower(ceType.String()), id)
 }
 
+func sharedMediaPath() string {
+	return filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
+}
+
+func contentFileExists(ceType contentEntityType, id string) bool {
+	return contentFileCheck(ceType)(id)
+}
+
+// contentFileCheck reads the dir only once, which matters when checking many files.
+func contentFileCheck(ceType contentEntityType) func(id string) bool {
+	ids := make(map[string]bool)
+	for _, file := range listMarkdownFiles(markdownDirName(ceType)) {
+		ids[contentIdOf(file.Name())] = true
+	}
+	return func(id string) bool {
+		// some file systems find a file with a different spelling as well
+		return ids[id] || fileExists(filepath.Join(markdownDirName(ceType), id+markdownFileExtension))
+	}
+}
+
 func hasInvalidContentIds() bool {
 	for _, ceType := range []contentEntityType{Page, Post} {
 		for _, file := range listMarkdownFiles(markdownDirName(ceType)) {

@@ -854,7 +854,8 @@ body.admin-shared-media-open > #admin-shared-media-panel {
     overflow: hidden;
 }
 
-#admin-shared-media-panel > header {
+#admin-shared-media-panel > header,
+#clean-up-panel header {
     flex: 0 0 auto;
     color: #777;
     font-weight: bold;
@@ -864,7 +865,8 @@ body.admin-shared-media-open > #admin-shared-media-panel {
     align-items: center;
 }
 
-#admin-shared-media-panel > header .title {
+#admin-shared-media-panel > header .title,
+#clean-up-panel header .title {
     flex: 1;
     color: #999;
 }
@@ -982,6 +984,87 @@ header .links a.admin-link {
     font-size: 1.2rem;
 }
 
+body:has(#clean-up-panel) {
+    overflow: hidden;
+}
+
+#clean-up-panel {
+    position: fixed;
+    inset: 0;
+    /* above #sticky-bars */
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1em;
+    box-sizing: border-box;
+    background-color: rgba(0, 0, 0, 0.7);
+    font-family: SourceCodePro, monospace;
+}
+
+#clean-up-panel .panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 60em;
+    max-height: 100%;
+    box-sizing: border-box;
+    border: 2px solid #555;
+    border-radius: 4px;
+    background-color: #2b2b2b;
+}
+
+#clean-up-panel header .title {
+    overflow-wrap: anywhere;
+}
+
+#clean-up-panel .content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 1em;
+}
+
+#clean-up-panel .items {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(14em, 100%), 1fr));
+    align-items: start;
+}
+
+#clean-up-panel .image,
+#clean-up-panel .video {
+    margin: 0;
+}
+
+#clean-up-panel .file-name {
+    padding-top: 4px;
+    color: #999;
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+}
+
+#clean-up-panel .media:has(.image, .video) + .other-files {
+    margin-top: 1em;
+}
+
+#clean-up-panel .other-files a {
+    color: #FF9C57;
+}
+
+#clean-up-panel .other-files ul {
+    margin: 0.5em 0 0;
+    padding-left: 3ch;
+    list-style-type: '- ';
+    overflow-wrap: anywhere;
+}
+
+#clean-up-panel .admin-controls {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 1em;
+    border-top: 2px dashed #555;
+}
+
 #sticky-bars {
     /* not fixed, so that it never covers the end of the page or the shared media buttons */
     position: sticky;
@@ -1000,7 +1083,7 @@ header .links a.admin-link {
     border-radius: 4px 4px 0 0;
 }
 
-#content-error-bar,
+.error-bar,
 .link-bar {
     max-height: 40vh;
     overflow: auto;
@@ -1008,10 +1091,13 @@ header .links a.admin-link {
     font-family: SourceCodePro, monospace;
 }
 
-#content-error-bar {
-    padding: 1em;
+.error-bar {
     background-color: #7a1f1f;
     color: #fff;
+}
+
+.error-bar + .error-bar {
+    border-top: 2px solid #cc0000;
 }
 
 .link-bar {
@@ -1025,6 +1111,7 @@ header .links a.admin-link {
     color: #FF9C57;
 }
 
+.error-bar .caption,
 .link-bar .caption {
     position: sticky;
     top: 0;
@@ -1041,10 +1128,16 @@ header .links a.admin-link {
     overflow-wrap: anywhere;
 }
 
+.error-bar .caption {
+    border-bottom-color: rgba(255, 255, 255, 0.35);
+}
+
+.error-bar .details,
 .link-bar .details {
     padding: 1em;
 }
 
+.error-bar button,
 .link-bar .close {
     padding: 0;
     border: none;
@@ -1057,10 +1150,25 @@ header .links a.admin-link {
     }
 }
 
-#content-error-bar ul {
+.error-bar button {
+    color: #fff;
+    &:hover {
+        color: #FF9C57;
+    }
+}
+
+.error-bar li button {
+    margin-left: 1ch;
+}
+
+.error-bar ul {
     margin: 0;
     padding-left: 3ch;
     list-style-type: '- ';
+}
+
+.error-bar .hint + ul {
+    margin-top: 0.5em;
 }
 
 .link-bar ul {
@@ -1069,7 +1177,7 @@ header .links a.admin-link {
     list-style-type: disc;
 }
 
-#content-error-bar li,
+.error-bar li,
 .link-bar li {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

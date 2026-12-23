@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +43,57 @@ func brokenLinkErrors(body string, pages []page, posts []post, config appConfig)
 		}
 	}
 	return errs
+}
+
+// foreignMediaErrors reports files of another post or page: these disappear along with it.
+func foreignMediaErrors(self contentRef, body string, collections []postCollectionRef, config appConfig) []string {
+	var paths []string
+	for _, m := range addressRegexp.FindAllStringSubmatch(body, -1) {
+		paths = append(paths, sitePath(m[1], config.siteBaseURL))
+	}
+	for _, ref := range collections {
+		for _, imageRef := range ref.MediaRefs {
+			// a plain name can't lead to another dir, and is also looked up in the dirs of related posts, which is fine
+			if strings.Contains(imageRef, "..") {
+				paths = append(paths, collectionMediaPaths(self, imageRef)...)
+			}
+		}
+	}
+	var errs []string
+	for _, p := range paths {
+		// relative addresses start at the root as well, since posts are also shown on the home page
+		dir, fileName := path.Split(path.Clean("/" + strings.ReplaceAll(p, `\`, "/")))
+		if image := imageOfThumbnail(fileName); image != "" {
+			fileName = image
+		}
+		m := mediaPathRegexp.FindStringSubmatch(dir)
+		if m == nil || self == (contentRef{contentEntityTypeFromString(m[1]), m[2]}) {
+			continue
+		}
+		err := fmt.Sprintf("uses %q, which belongs to %s %q (files used in more than one place belong in %s/%s/%s/)",
+			dir+fileName, m[1], m[2], deployDirName, mediaDirName, sharedMediaDirName)
+		if !slices.Contains(errs, err) {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+// collectionMediaPaths looks for the files in the same order as resolveCollectionMedia.
+func collectionMediaPaths(self contentRef, imageRef string) []string {
+	var paths []string
+	for _, dir := range []string{
+		path.Join(mediaDirName, strings.ToLower(self.ceType.String()), self.id),
+		path.Join(mediaDirName, sharedMediaDirName),
+	} {
+		for _, fileName := range expandMediaFileName(imageRef, filepath.Join(deployDirName, dir)) {
+			paths = append(paths, dir+"/"+fileName)
+		}
+		if len(paths) > 0 {
+			break
+		}
+	}
+	return paths
 }
 
 // linkingContent is shown as a link, so that the user gets to the place that needs a change.

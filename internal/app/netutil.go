@@ -19,6 +19,17 @@ import (
 	"time"
 )
 
+// writeJSON expects empty lists not to be nil, which would be `null` in JSON.
+func writeJSON(writer http.ResponseWriter, value any) {
+	data, err := json.Marshal(value)
+	check(err)
+	writer.Header().Set("Content-Type", "application/json")
+	// when going back to a page, browsers reuse stored responses, no matter how old
+	writer.Header().Set("Cache-Control", "no-store")
+	_, err = writer.Write(data)
+	check(err)
+}
+
 func newServeMux(addr string, admin bool, watch chan watchReloadData, config appConfig, resLoader resourceLoader) *http.ServeMux {
 	mux := http.NewServeMux()
 	pages := newOpenPages()
@@ -54,7 +65,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					if admin || watch != nil {
 						html = strings.Replace(html,
 							bodyClosingTag,
-							jsOpeningTag+stickyBarsJS+contentErrorsJS+jsClosingTag+bodyClosingTag,
+							jsOpeningTag+stickyBarsJS+contentErrorsJS+cleanUpJS+jsClosingTag+bodyClosingTag,
 							1)
 					}
 					if admin {
@@ -91,15 +102,29 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 	})
 	if admin || watch != nil {
 		mux.HandleFunc("/content-errors", func(writer http.ResponseWriter, request *http.Request) {
-			// not nil, so that it's an empty list in JSON as well
-			data, err := json.Marshal(append([]string{}, currentContentErrors()...))
-			check(err)
-			writer.Header().Set("Content-Type", "application/json")
-			// when going back to a page, browsers reuse stored responses, no matter how old
-			writer.Header().Set("Cache-Control", "no-store")
-			_, err = writer.Write(data)
-			check(err)
+			writeJSON(writer, append([]string{}, currentContentErrors()...))
 		})
+	}
+	if admin || watch != nil {
+		mux.HandleFunc("GET /clean-up", func(writer http.ResponseWriter, request *http.Request) {
+			writeJSON(writer, append([]leftoverMedia{}, listLeftoverMedia()...))
+		})
+		mux.HandleFunc("GET /clean-up/files", func(writer http.ResponseWriter, request *http.Request) {
+			files := listLeftoverMediaFiles(request.URL.Query().Get("type"), request.URL.Query().Get("id"), config)
+			if len(files) == 0 {
+				http.Error(writer, noLeftoverMediaMessage, http.StatusConflict)
+				return
+			}
+			writeJSON(writer, files)
+		})
+		// other sites can make the browser send a POST request, but not a DELETE one
+		mux.HandleFunc("DELETE /clean-up", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
+			if !deleteLeftoverMedia(request.URL.Query().Get("type"), request.URL.Query().Get("id")) {
+				http.Error(writer, noLeftoverMediaMessage, http.StatusConflict)
+				return
+			}
+			writer.WriteHeader(http.StatusNoContent)
+		}))
 	}
 	if admin {
 		mux.HandleFunc("/admin-create", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
@@ -128,9 +153,9 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 						content += "New " + ceType + " content\n\n"
 						content += "{media}"
 						writeDataToFile(mdContentFilePath, []byte(content))
-						if errs := regenerate(config, resLoader); len(errs) > 0 {
+						if update := updateSiteIfValid(config, resLoader); len(update.errs) > 0 {
 							deleteFile(mdContentFilePath)
-							contentErrorResponse(writer, "nothing can be created until the content errors are fixed", errs)
+							contentErrorResponse(writer, "nothing can be created until the content errors are fixed", update.errs)
 							return
 						}
 						redirectURI := fmt.Sprintf("/%s/%s%s", ceType, ceId, contentFileExtension)
@@ -156,8 +181,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					return
 				}
 				writeDataToFile(mdContentFilePath, body)
-				if errs := regenerate(config, resLoader); len(errs) > 0 {
-					contentErrorResponse(writer, "changes are saved, but the site was not regenerated because of content errors", errs)
+				if update := updateSite(config, resLoader); !update.shows(contentRef{contentEntityTypeFromString(ceType), ceId}) {
+					contentErrorResponse(writer, "changes are saved, but only show up once the content errors are fixed", update.errs)
 					return
 				}
 				contentFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, ceType, os.PathSeparator, ceId+contentFileExtension)
@@ -189,7 +214,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				// delete the markdown file
 				// ==================================================
 				deleteFile(mdContentFilePath)
-				errs := regenerate(config, resLoader)
+				update := updateSite(config, resLoader)
 				// ==================================================
 				// delete the content file
 				// ==================================================
@@ -201,8 +226,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, ceId)
 				deleteIfExists(mediaDirPath)
 				// ==================================================
-				if len(errs) > 0 {
-					contentErrorResponse(writer, ceType+"/"+ceId+" is deleted, but the site was not regenerated because of content errors", errs)
+				if update.waiting {
+					contentErrorResponse(writer, ceType+"/"+ceId+" is deleted, but the site was not regenerated because of content errors", update.errs)
 					return
 				}
 				writer.WriteHeader(http.StatusNoContent)
@@ -305,11 +330,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					}
 					var removeMediaFileNames []string
 					for _, mediaFileName := range mediaFileNames {
-						// ============================================================
-						// `strings.HasPrefix` is being used here to ensure that
-						// both the original media file and its thumbnails are deleted
-						// ============================================================
-						if strings.HasPrefix(mediaFileName, fileName) {
+						if mediaFileName == fileName || imageOfThumbnail(mediaFileName) == fileName {
 							mediaFilePath := fmt.Sprintf("%s%c%s", mediaDirPath, os.PathSeparator, mediaFileName)
 							err := os.Remove(mediaFilePath)
 							if err != nil {
@@ -321,7 +342,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 						}
 					}
 					if len(removeValuesFromSlice(mediaFileNames, removeMediaFileNames...)) == 0 {
-						deleteFile(mediaDirPath)
+						// fails if there are other files in the dir, which is exactly what is needed here
+						_ = os.Remove(mediaDirPath)
 					}
 					writer.WriteHeader(http.StatusResetContent)
 					listMediaFn()
@@ -329,7 +351,9 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				}
 			}
 			if mediaChanged {
-				if !isShared {
+				if isShared {
+					clearParserCache()
+				} else {
 					removeContentEntityFromCache(ceType, ceId+markdownFileExtension)
 				}
 				regenerate(config, resLoader)
@@ -351,7 +375,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					contentErrorResponse(writer, "content errors found", errs)
 					return
 				}
-				_deploy(config)
+				uploadSite(config)
 				writer.WriteHeader(http.StatusOK)
 			}
 		})

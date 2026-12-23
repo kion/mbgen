@@ -20,6 +20,12 @@ func sortPosts(posts []post, files map[string]os.FileInfo, config appConfig) {
 	}
 }
 
+func sortedPosts(posts []post, files map[string]os.FileInfo, config appConfig) []post {
+	posts = slices.Clone(posts)
+	sortPosts(posts, files, config)
+	return posts
+}
+
 func sortPostsByDateTime(posts []post, files map[string]os.FileInfo) {
 	timestamps := make(map[string]time.Time, len(posts))
 	for _, p := range posts {

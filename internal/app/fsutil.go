@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"fmt"
-	"github.com/fsnotify/fsnotify"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func listFilesByExt(dir string, extensions ...string) ([]string, error) {
@@ -20,7 +21,12 @@ func listFilesByExt(dir string, extensions ...string) ([]string, error) {
 		extSet[v] = true
 	}
 	err := filepath.Walk(dir, func(path string, f os.FileInfo, _ error) error {
-		if !f.IsDir() && extSet[strings.ToLower(filepath.Ext(path))] {
+		if f != nil && f.IsDir() && path != dir {
+			// only the names are returned, so files in there would not be found
+			return filepath.SkipDir
+		}
+		// there is no info on files that are gone by now
+		if f != nil && !f.IsDir() && extSet[strings.ToLower(filepath.Ext(path))] {
 			files = append(files, f.Name())
 		}
 		return nil
@@ -85,14 +91,14 @@ func pathExists(path string) bool {
 }
 
 func fileExists(path string) bool {
-	if file, err := os.Stat(path); os.IsNotExist(err) || file.IsDir() {
+	if file, err := os.Stat(path); err != nil || file.IsDir() {
 		return false
 	}
 	return true
 }
 
 func dirExists(path string) bool {
-	if dir, err := os.Stat(path); os.IsNotExist(err) || !dir.IsDir() {
+	if dir, err := os.Stat(path); err != nil || !dir.IsDir() {
 		return false
 	}
 	return true
@@ -103,6 +109,9 @@ func readDirIfExists(dir string) []os.DirEntry {
 		return nil
 	}
 	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	check(err)
 	return entries
 }
@@ -235,11 +244,13 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 	var watchDir func(string)
 	watchDir = func(currentDir string) {
 		err := watcher.Add(currentDir)
+		if os.IsNotExist(err) {
+			// a new dir may be gone by now
+			return
+		}
 		check(err)
 		if recursive {
-			entries, err := os.ReadDir(currentDir)
-			check(err)
-			for _, entry := range entries {
+			for _, entry := range readDirIfExists(currentDir) {
 				if entry.IsDir() {
 					watchDir(filepath.Join(currentDir, entry.Name()))
 				}
@@ -247,10 +258,28 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 		}
 	}
 
+	// What happened to these files only turns out a moment later:
 	// moving a file away is reported the same way as the first half of renaming it or of saving it with some editors,
-	// so what it was only turns out a moment later
-	movedFiles := make(map[string]struct{})
-	movedFilesToCheck := make(chan string)
+	// and an image is reported as soon as the first part of it is written.
+	type unsettledFile struct {
+		op    dirWatchOp
+		timer *time.Timer
+	}
+	unsettledFiles := make(map[string]unsettledFile)
+	settledFiles := make(chan string)
+	forget := func(filePath string) {
+		if file, ok := unsettledFiles[filePath]; ok {
+			file.timer.Stop()
+			delete(unsettledFiles, filePath)
+		}
+	}
+	settle := func(filePath string, op dirWatchOp) {
+		if file, ok := unsettledFiles[filePath]; ok && op == dirWatchOpUpdate {
+			op = file.op
+		}
+		forget(filePath)
+		unsettledFiles[filePath] = unsettledFile{op, time.AfterFunc(fileSettleDelay, func() { settledFiles <- filePath })}
+	}
 
 	go func() {
 		if recursive {
@@ -287,37 +316,37 @@ func watchDirForChanges(dir string, fileExt []string, recursive bool, handler di
 						} else {
 							originalFilePath = &renamedFilePath
 							op = dirWatchOpRename
-							delete(movedFiles, renamedFilePath)
+							forget(renamedFilePath)
 						}
 					case event.Op&fsnotify.Write == fsnotify.Write:
-						if slices.Contains(imageFileExtensions, fExt) || slices.Contains(videoFileExtensions, fExt) {
-							continue
-						}
 						op = dirWatchOpUpdate
 					case event.Op&fsnotify.Remove == fsnotify.Remove:
+						forget(filePath)
 						op = dirWatchOpDelete
 					case event.Op&fsnotify.Rename == fsnotify.Rename:
 						// unless moved away, a subsequent `create` event with a `renamedFrom` value will be triggered
 						if fileMatch {
-							movedFiles[filePath] = struct{}{}
-							time.AfterFunc(movedFileCheckDelay, func() { movedFilesToCheck <- filePath })
+							settle(filePath, dirWatchOpDelete)
 						}
 						continue
 					default:
 						// skip irrelevant events
 						continue
 					}
-					if fileMatch {
+					isMedia := slices.Contains(imageFileExtensions, fExt) || slices.Contains(videoFileExtensions, fExt)
+					if fileMatch && isMedia && (op == dirWatchOpCreate || op == dirWatchOpUpdate) {
+						settle(filePath, op)
+					} else if fileMatch {
 						handler(dirWatchEvent{filePath: filePath, originalFilePath: originalFilePath, op: op})
 					} else if recursive && isDir && (op == dirWatchOpCreate || op == dirWatchOpRename) {
 						watchDir(filePath)
 					}
 				}
-			case filePath := <-movedFilesToCheck:
-				_, moved := movedFiles[filePath]
-				delete(movedFiles, filePath)
-				if moved && !fileExists(filePath) {
-					handler(dirWatchEvent{filePath: filePath, op: dirWatchOpDelete, movedAway: true})
+			case filePath := <-settledFiles:
+				file, ok := unsettledFiles[filePath]
+				delete(unsettledFiles, filePath)
+				if ok && fileExists(filePath) != (file.op == dirWatchOpDelete) {
+					handler(dirWatchEvent{filePath: filePath, op: file.op})
 				}
 			case err, ok := <-watcher.Errors:
 				if !ok {

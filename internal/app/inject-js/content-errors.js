@@ -24,9 +24,9 @@ function updateContentErrorBar() {
 function renderContentErrorBar(contentErrors) {
     if (contentErrors.length) {
         stickyBars().insertAdjacentHTML('afterbegin',
-            '<section id="content-error-bar">' +
-                '<span class="title">Content Errors Found:</span>' +
-                '<ul></ul>' +
+            '<section id="content-error-bar" class="error-bar">' +
+                '<div class="caption"><span class="title">Content Errors Found</span></div>' +
+                '<div class="details"><ul></ul></div>' +
             '</section>');
         const listEl = document.getElementById('content-error-bar').getElementsByTagName('ul')[0];
         contentErrors.forEach(function(contentError) {

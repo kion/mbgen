@@ -108,3 +108,27 @@ func TestExistingContentErrorsAreShownWhenServerStarts(t *testing.T) {
 	requireErrorsContaining(t, currentContentErrors())
 	requireFiles(t, []string{"deploy/post/bad.html", "deploy/post/good.html"}, true)
 }
+
+func TestMissingDateOfPostsInFeedsInAscendingOrder(t *testing.T) {
+	for undated, errs := range map[string][]string{
+		"p2": nil,
+		"p4": {"p4.md: " + errPostDateMissing},
+		"p5": {"p5.md: " + errPostDateMissing},
+		// the oldest post defines when the feed was created
+		"p1": {"p1.md: " + errPostDateMissing},
+	} {
+		t.Run(undated, func(t *testing.T) {
+			files := make(map[string]string)
+			for _, id := range []string{"p1", "p2", "p3", "p4", "p5"} {
+				files["posts/"+id+".md"] = "---\ndate: 2026-01-0" + id[1:] + "\n---\n\nText"
+			}
+			files["posts/"+undated+".md"] = "Text"
+			config := newTestSite(t, files)
+			config.siteBaseURL = "https://example.com"
+			config.generateFeeds = []string{feedFormatJSON}
+			config.feedPostCnt = 2
+			config.sortPostsOrder = sortOrderAsc
+			requireErrorsContaining(t, generateSite(config), errs...)
+		})
+	}
+}

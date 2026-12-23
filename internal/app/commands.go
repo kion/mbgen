@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +46,7 @@ var (
 			"     in deploy/" + strings.Join(listPageDirNames, "/, deploy/") + "/ (e.g. copies made by a file sync tool)\n\n" +
 			"   - " + commandCleanupTargetThumbs + ": deletes all previously generated thumbnail files\n\n" +
 			"   - " + commandCleanupTargetSearch + ": deletes all previously generated search files\n\n" +
-			"   - " + commandCleanupTargetMedia + ": deletes all previously generated media directories\n" +
+			"   - " + commandCleanupTargetMedia + ": deletes all orphaned media directories, i.e. the ones\n" +
 			"     in deploy/media/page/ and deploy/media/post/ for which the corresponding\n" +
 			"     markdown (" + markdownFileExtension + ") content files no longer exist\n\n" +
 			" - if no <target> is specified, each target is performed based on the following conditions:\n\n" +
@@ -120,7 +119,8 @@ var (
 	}
 	commandDeploy = /* const */ appCommandDescriptor{
 		command: "deploy",
-		description: "deploy generated site to a remote server\n\n" +
+		description: "generate site and deploy it to a remote server\n\n" +
+			" - runs the `generate` command first; nothing is deployed if there are any content errors\n\n" +
 			" - requires the `deployPath`, `deployHost`, and `deployUsername` config options to be set in the `config.yml`",
 		usage:     "mbgen deploy\n\n",
 		reqConfig: true,
@@ -260,6 +260,7 @@ func _cleanup(config appConfig, commandArgs ...string) {
 		deployPageDirPath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, deployPageDirName)
 		deployPageDirEntries := readDirIfExists(deployPageDirPath)
 		if len(deployPageDirEntries) > 0 {
+			isPage := contentFileCheck(Page)
 			for _, deployPageEntry := range deployPageDirEntries {
 				deployPageEntryInfo, err := deployPageEntry.Info()
 				check(err)
@@ -268,7 +269,7 @@ func _cleanup(config appConfig, commandArgs ...string) {
 					pageId := deployPageEntryFileName[:len(deployPageEntryFileName)-len(filepath.Ext(deployPageEntryFileName))]
 					markdownPageFilePath := fmt.Sprintf("%s%c%s", markdownPagesDirName, os.PathSeparator, pageId+markdownFileExtension)
 					reason := ""
-					if !fileExists(markdownPageFilePath) {
+					if !isPage(pageId) {
 						reason = "page markdown file no longer exists: " + markdownPageFilePath
 					} else if pageId == config.homePage {
 						reason = "page is the home page now: " + markdownPageFilePath
@@ -290,6 +291,7 @@ func _cleanup(config appConfig, commandArgs ...string) {
 		deployPostDirPath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, deployPostDirName)
 		deployPostDirEntries := readDirIfExists(deployPostDirPath)
 		if len(deployPostDirEntries) > 0 {
+			isPost := contentFileCheck(Post)
 			for _, deployPostEntry := range deployPostDirEntries {
 				deployPostEntryInfo, err := deployPostEntry.Info()
 				check(err)
@@ -297,7 +299,7 @@ func _cleanup(config appConfig, commandArgs ...string) {
 					deployPostEntryFileName := deployPostEntryInfo.Name()
 					postId := deployPostEntryFileName[:len(deployPostEntryFileName)-len(filepath.Ext(deployPostEntryFileName))]
 					markdownPostFilePath := fmt.Sprintf("%s%c%s", markdownPostsDirName, os.PathSeparator, postId+markdownFileExtension)
-					if !fileExists(markdownPostFilePath) {
+					if !isPost(postId) {
 						deployPostFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, deployPostDirName, os.PathSeparator, deployPostEntryFileName)
 						if dryRun {
 							sprintln(" - [dry-run] delete post content file: " + deployPostFilePath)
@@ -319,16 +321,9 @@ func _cleanup(config appConfig, commandArgs ...string) {
 		resLoader := getResourceLoader(config)
 		if dryRun {
 			thumbHandler := func(imgDirPath string, cfg appConfig) {
-				if dirExists(imgDirPath) {
-					imgFiles, err := listFilesByExt(imgDirPath, thumbImageFileExtensions...)
-					check(err)
-					for _, imgFile := range imgFiles {
-						if thumbImgFileNameRegexp.FindStringSubmatch(imgFile) != nil {
-							thumbFilePath := fmt.Sprintf("%s%c%s", imgDirPath, os.PathSeparator, imgFile)
-							sprintln(" - [dry-run] delete thumbnail: " + thumbFilePath)
-							targetCnt[commandCleanupTargetThumbs]++
-						}
-					}
+				for _, thumb := range listThumbnails(imgDirPath) {
+					sprintln(" - [dry-run] delete thumbnail: " + thumb.path)
+					targetCnt[commandCleanupTargetThumbs]++
 				}
 			}
 			parsePages(config, resLoader, thumbHandler, false)
@@ -378,36 +373,16 @@ func _cleanup(config appConfig, commandArgs ...string) {
 		}
 	}
 	if cleanupMedia {
-		for _, ceType := range []struct{ mediaSubDir, markdownDir string }{
-			{deployPageDirName, markdownPagesDirName},
-			{deployPostDirName, markdownPostsDirName},
-		} {
-			ceMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
-				deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType.mediaSubDir)
-			if !dirExists(ceMediaDirPath) {
-				continue
+		for _, ref := range mediaDirsWithoutContent() {
+			orphanPath := contentMediaDirPath(ref.ceType, ref.id)
+			if dryRun {
+				sprintln(" - [dry-run] delete orphaned media dir: " + orphanPath)
+			} else {
+				sprintln(" - markdown file no longer exists: " + filepath.Join(markdownDirName(ref.ceType), ref.id+markdownFileExtension))
+				deleteIfExists(orphanPath)
+				sprintln(" - deleted orphaned media dir: " + orphanPath)
 			}
-			entries, err := os.ReadDir(ceMediaDirPath)
-			check(err)
-			for _, entry := range entries {
-				info, err := entry.Info()
-				check(err)
-				if info.IsDir() {
-					contentId := info.Name()
-					mdFilePath := fmt.Sprintf("%s%c%s", ceType.markdownDir, os.PathSeparator, contentId+markdownFileExtension)
-					if !fileExists(mdFilePath) {
-						orphanPath := fmt.Sprintf("%s%c%s", ceMediaDirPath, os.PathSeparator, contentId)
-						if dryRun {
-							sprintln(" - [dry-run] delete orphaned media dir: " + orphanPath)
-						} else {
-							sprintln(" - markdown file no longer exists: " + mdFilePath)
-							deleteIfExists(orphanPath)
-							sprintln(" - deleted orphaned media dir: " + orphanPath)
-						}
-						targetCnt[commandCleanupTargetMedia]++
-					}
-				}
-			}
+			targetCnt[commandCleanupTargetMedia]++
 		}
 	}
 	orderedTargets := []string{
@@ -478,7 +453,7 @@ func _inspect(config appConfig, commandArgs ...string) {
 		pages := parsePages(config, resLoader, nil, false)
 		posts := parsePosts(config, resLoader, nil, false)
 		// appends non-fatal usage warnings to pages/posts (surfaced via reportContentWarnings below)
-		contentErrs := contentErrors(pages, posts, config)
+		contentErrs := append(contentErrors(pages, posts, config), leftoverMediaErrors()...)
 		if len(contentErrs) > 0 {
 			sprintln(" - content errors (the generate command will fail until these are fixed):")
 			for _, e := range contentErrs {
@@ -559,7 +534,7 @@ func reportCollectionTitleDuplicates(config appConfig) bool {
 
 func _stats(config appConfig, commandArgs ...string) {
 	resLoader := getResourceLoader(config)
-	pages, posts, errs := parseContent(config, resLoader, nil, false)
+	pages, posts, errs := parseContent(config, resLoader, nil)
 	if len(errs) > 0 {
 		exitWithError("\n" + formatContentErrors("content errors found", errs))
 	}
@@ -597,14 +572,7 @@ func _serve(config appConfig, commandArgs ...string) {
 				})
 				mediaDir := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, mediaDirName)
 				go watchDirForChanges(mediaDir, thumbImageFileExtensions, true, func(dwEvent dirWatchEvent) {
-					filePath := strings.Split(dwEvent.filePath, string(os.PathSeparator))
-					if filePath[len(filePath)-2] == sharedMediaDirName {
-						handleSharedMediaDirWatchEvent(dwEvent, config, resLoader, wChan)
-					} else {
-						ceType := contentEntityTypeFromString(filePath[len(filePath)-3])
-						ceId := filePath[len(filePath)-2]
-						handleContentEntityMediaDirWatchEvent(dwEvent, ceType, ceId, config, resLoader, wChan)
-					}
+					handleMediaDirWatchEvent(dwEvent, config, resLoader, wChan)
 				})
 			} else {
 				sprintln("error: invalid serve command argument: " + commandArgs[0])
@@ -629,6 +597,10 @@ func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType conte
 	ceType := strings.ToLower(contentEntityType.String())
 	if dwEvent.op == dirWatchOpCreate && fileExists(filepath.Join(deployDirName, ceType, contentEntityId+contentFileExtension)) {
 		// the file was replaced by an editor
+		dwEvent.op = dirWatchOpUpdate
+	}
+	if dwEvent.op == dirWatchOpDelete && fileExists(dwEvent.filePath) {
+		// the file was replaced by e.g. Git
 		dwEvent.op = dirWatchOpUpdate
 	}
 	switch dwEvent.op {
@@ -664,28 +636,13 @@ func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType conte
 		}
 		// ==================================================
 	case dirWatchOpDelete:
-		if dwEvent.movedAway {
-			sprintln(" - [watch] "+ceType+" markdown file moved away: ", dwEvent.filePath)
-		} else {
-			sprintln(" - [watch] "+ceType+" markdown file deleted: ", dwEvent.filePath)
-		}
+		sprintln(" - [watch] "+ceType+" markdown file deleted: ", dwEvent.filePath)
 		// ==================================================
 		// delete the corresponding content file
 		// ==================================================
 		contentFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId+contentFileExtension)
 		deleteIfExists(contentFilePath)
 		sprintln(" - deleted content file: " + contentFilePath)
-		// ==================================================
-		// delete the corresponding media directory
-		// ==================================================
-		mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
-		if !dwEvent.movedAway {
-			deleteIfExists(mediaDirPath)
-			sprintln(" - deleted media dir: " + mediaDirPath)
-		} else if dirExists(mediaDirPath) {
-			sprintln(" - media dir is kept: " + mediaDirPath)
-		}
-		// ==================================================
 	}
 	removeContentEntityFromCache(contentEntityType, contentEntityId+markdownFileExtension)
 	regenerateAndNotify(config, resLoader, wChan, watchReloadData{
@@ -702,11 +659,24 @@ func regenerateAndNotify(config appConfig, resLoader resourceLoader, wChan chan 
 	wChan <- data
 }
 
+// handleMediaDirWatchEvent skips files in any other dir: these are the user's, and mbgen doesn't use them.
+func handleMediaDirWatchEvent(dwEvent dirWatchEvent, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
+	mediaDir, id := filepath.Split(filepath.Dir(dwEvent.filePath))
+	if filepath.Dir(dwEvent.filePath) == sharedMediaPath() {
+		handleSharedMediaDirWatchEvent(dwEvent, config, resLoader, wChan)
+		return
+	}
+	for _, ceType := range []contentEntityType{Page, Post} {
+		if filepath.Clean(mediaDir) == filepath.Clean(contentMediaDirPath(ceType, "")) {
+			handleContentEntityMediaDirWatchEvent(dwEvent, ceType, id, config, resLoader, wChan)
+		}
+	}
+}
+
 func handleContentEntityMediaDirWatchEvent(dwEvent dirWatchEvent, contentEntityType contentEntityType, contentEntityId string, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
 	siteUpdateLock.Lock()
 	defer siteUpdateLock.Unlock()
 	ceType := strings.ToLower(contentEntityType.String())
-	var removedImageFileName *string
 	switch dwEvent.op {
 	case dirWatchOpCreate:
 		sprintln(" - [watch] "+ceType+" media file created: ", dwEvent.filePath)
@@ -716,45 +686,28 @@ func handleContentEntityMediaDirWatchEvent(dwEvent dirWatchEvent, contentEntityT
 		sprintln(" - [watch] "+ceType+" media file renamed: ",
 			"   original file: "+*dwEvent.originalFilePath,
 			"   renamed to: "+dwEvent.filePath)
-		originalMediaFileName := filepath.Base(*dwEvent.originalFilePath)
-		originalMediaFileNameExt := strings.ToLower(filepath.Ext(originalMediaFileName))
-		if slices.Contains(thumbImageFileExtensions, originalMediaFileNameExt) {
-			removedImageFileName = &originalMediaFileName
-		}
 	case dirWatchOpDelete:
 		sprintln(" - [watch] "+ceType+" media file deleted: ", dwEvent.filePath)
-		removedMediaFileName := filepath.Base(dwEvent.filePath)
-		removedMediaFileNameExt := strings.ToLower(filepath.Ext(removedMediaFileName))
-		if slices.Contains(thumbImageFileExtensions, removedMediaFileNameExt) {
-			removedImageFileName = &removedMediaFileName
-		}
 	}
-	if removedImageFileName != nil {
-		mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
-		removeOldImageFileThumbnails(mediaDirPath, *removedImageFileName)
-	}
-	mdContentFileName := contentEntityId + markdownFileExtension
-	mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, mdContentFileName)
-	if fileExists(mdContentFilePath) {
-		removeContentEntityFromCache(contentEntityType, mdContentFileName)
+	processOriginalMediaFile(dwEvent.filePath, config, false)
+	if contentFileExists(contentEntityType, contentEntityId) {
+		removeContentEntityFromCache(contentEntityType, contentEntityId+markdownFileExtension)
 		regenerateAndNotify(config, resLoader, wChan, watchReloadData{
 			Type: &contentEntityType,
 			Id:   contentEntityId,
 			Op:   dirWatchOpUpdate,
 		})
 	} else {
-		processOriginalMediaFile(dwEvent.filePath, config, false)
 		mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
 		processImgThumbnails(mediaDirPath, config)
+		// only for the clean-up bar
+		wChan <- watchReloadData{Type: &contentEntityType, Id: contentEntityId, Op: dirWatchOpUpdate}
 	}
 }
 
 func handleSharedMediaDirWatchEvent(dwEvent dirWatchEvent, config appConfig, resLoader resourceLoader, wChan chan watchReloadData) {
 	siteUpdateLock.Lock()
 	defer siteUpdateLock.Unlock()
-	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
-		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
-	var removedImageFileName *string
 	switch dwEvent.op {
 	case dirWatchOpCreate:
 		sprintln(" - [watch] shared media file created: ", dwEvent.filePath)
@@ -764,45 +717,12 @@ func handleSharedMediaDirWatchEvent(dwEvent dirWatchEvent, config appConfig, res
 		sprintln(" - [watch] shared media file renamed: ",
 			"   original file: "+*dwEvent.originalFilePath,
 			"   renamed to: "+dwEvent.filePath)
-		originalMediaFileName := filepath.Base(*dwEvent.originalFilePath)
-		originalMediaFileNameExt := strings.ToLower(filepath.Ext(originalMediaFileName))
-		if slices.Contains(thumbImageFileExtensions, originalMediaFileNameExt) {
-			removedImageFileName = &originalMediaFileName
-		}
 	case dirWatchOpDelete:
 		sprintln(" - [watch] shared media file deleted: ", dwEvent.filePath)
-		removedMediaFileName := filepath.Base(dwEvent.filePath)
-		removedMediaFileNameExt := strings.ToLower(filepath.Ext(removedMediaFileName))
-		if slices.Contains(thumbImageFileExtensions, removedMediaFileNameExt) {
-			removedImageFileName = &removedMediaFileName
-		}
-	}
-	if removedImageFileName != nil {
-		removeOldImageFileThumbnails(sharedMediaDirPath, *removedImageFileName)
 	}
 	processOriginalMediaFile(dwEvent.filePath, config, false)
-	processImgThumbnails(sharedMediaDirPath, config)
+	clearParserCache()
 	regenerateAndNotify(config, resLoader, wChan, watchReloadData{Op: dwEvent.op})
-}
-
-func removeOldImageFileThumbnails(mediaDirPath string, removedImageFileName string) {
-	if !dirExists(mediaDirPath) {
-		return
-	}
-	imageFileNames, err := listFilesByExt(mediaDirPath, thumbImageFileExtensions...)
-	if err == nil && len(imageFileNames) > 0 {
-		for _, imageFileName := range imageFileNames {
-			if strings.HasPrefix(imageFileName, removedImageFileName) {
-				oldThumbFilePath := fmt.Sprintf("%s%c%s", mediaDirPath, os.PathSeparator, imageFileName)
-				err = os.Remove(oldThumbFilePath)
-				if err != nil {
-					sprintln(" - error deleting old thumbnail file: "+oldThumbFilePath, err)
-				} else {
-					sprintln(" - deleted old thumbnail file: " + oldThumbFilePath)
-				}
-			}
-		}
-	}
 }
 
 func _theme(config appConfig, commandArgs ...string) {
@@ -911,16 +831,10 @@ func copyThemeIncludes(theme string) {
 func _deploy(config appConfig, commandArgs ...string) {
 	if config.deployPath == "" {
 		sprintln("error: no deploy path specified in the config file")
-	} else {
-		deployDestination := config.deployPath
-		if config.deployHost != "" {
-			deployDestination = config.deployHost + ":" + deployDestination
-			if config.deployUsername != "" {
-				deployDestination = config.deployUsername + "@" + deployDestination
-			}
-		}
-		rsyncDeploy(deployDestination)
+		return
 	}
+	_generate(config)
+	uploadSite(config)
 }
 
 func getResourceLoader(config appConfig) resourceLoader {

@@ -3,7 +3,6 @@ package app
 import (
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -81,7 +80,7 @@ func TestAdminDeleteRemovesListPagesOfDeletedPost(t *testing.T) {
 
 	requirePostAIsGoneFromLists(t)
 	if served := adminRequest(t, config, http.MethodGet, "/posts/2.html", "").Body.String(); strings.Contains(served, "Post A") {
-		t.Errorf("the deleted post must not be served any more, got %q", served)
+		t.Errorf("the deleted post must not be served anymore, got %q", served)
 	}
 }
 
@@ -126,7 +125,7 @@ func TestGenerateKeepsFilesItDoesNotOwn(t *testing.T) {
 		"deploy/posts/notes.html",
 		"deploy/tags/only-a/picture.jpg",
 		"deploy/custom/2.html",
-		filepath.Join("deploy", "media", "post", "a", "2.html"),
+		"deploy/media/post/b/2.html",
 	}
 	for _, path := range own {
 		writeTestFile(t, path, "not generated")
@@ -224,7 +223,7 @@ func TestGenerateRemovesDirsOfUnusedTagsAndCollections(t *testing.T) {
 	requireErrorsContaining(t, generateSite(config))
 	for _, dir := range []string{"deploy/tags", "deploy/collections"} {
 		if dirExists(dir) {
-			t.Errorf("%s must be removed along with its index when nothing uses it any more", dir)
+			t.Errorf("%s must be removed along with its index when nothing uses it anymore", dir)
 		}
 	}
 }

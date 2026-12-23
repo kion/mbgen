@@ -133,7 +133,7 @@ function adminCreatePage(pId) {
             if (xhr.status === 201) {
                 location.href = xhr.getResponseHeader('Location');
             } else {
-                updateContentErrorBar();
+                updateBars();
                 alert('failed to create page: ' + xhr.responseText);
                 adminCreatePage(pageId);
             }
@@ -151,7 +151,7 @@ function adminCreatePost(pId) {
             if (xhr.status === 201) {
                 location.href = xhr.getResponseHeader('Location');
             } else {
-                updateContentErrorBar();
+                updateBars();
                 alert('failed to create post: ' + xhr.responseText);
                 adminCreatePost(postId);
             }
@@ -202,7 +202,7 @@ function adminEdit(entryType, entryId, contentEntryEl) {
                     xhr.setRequestHeader('Content-Type', 'text/markdown');
                     xhr.send(contentEditor.value());
                     if (xhr.readyState === XMLHttpRequest.DONE) {
-                        updateContentErrorBar();
+                        updateBars();
                         if (xhr.status === 200) {
                             contentEntryEl.outerHTML = xhr.responseText;
                             contentEntryEl = document.getElementById(entryId);
@@ -241,7 +241,7 @@ function adminDelete(entryType, entryId, contentEntryEl) {
         xhr.open('POST', '/admin-delete?type=' + entryType + '&id=' + encodeURIComponent(entryId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
-            updateContentErrorBar();
+            updateBars();
             const contentErrors = xhr.status === contentErrorStatusCode;
             if (contentErrors) {
                 alert(xhr.responseText);
@@ -358,7 +358,7 @@ function adminMedia(entryType, entryId, contentEntryEl) {
                             xhr.open('DELETE', '/admin-media?type='+ entryType + '&id=' + encodeURIComponent(entryId) + '&fileName=' + encodeURIComponent(fileName), false);
                             xhr.send();
                             if (xhr.readyState === XMLHttpRequest.DONE) {
-                                updateContentErrorBar();
+                                updateBars();
                                 if (xhr.status === 205) {
                                     mediaEditorEl.outerHTML = xhr.responseText;
                                     adminMedia(entryType, entryId, contentEntryEl);
@@ -526,7 +526,7 @@ function uploadMediaFormData(url, mediaUploadFormData, successCallbackFn, failur
     xhr.open('POST', url, false);
     xhr.send(mediaUploadFormData);
     if (xhr.readyState === XMLHttpRequest.DONE) {
-        updateContentErrorBar();
+        updateBars();
         if (xhr.status === 201) {
             successCallbackFn(xhr.responseText);
         } else {
@@ -543,7 +543,7 @@ function adminDeploy(beforeFn, afterFn) {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/admin-deploy', true);
         xhr.onload = function() {
-            updateContentErrorBar();
+            updateBars();
             if (xhr.status === 200) {
                 resolve('deployment successful');
             } else {

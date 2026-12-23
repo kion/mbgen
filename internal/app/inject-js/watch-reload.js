@@ -46,6 +46,7 @@ function initWebSocket() {
             }
             return;
         }
+        updateCleanUpBar();
         const home = uri === '/' || uri === '/index.html';
         const archive = !home && uri === '/archive/';
         const tags = !home && !archive && uri === '/tags/';

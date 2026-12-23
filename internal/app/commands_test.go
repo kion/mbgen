@@ -29,7 +29,7 @@ func TestCleanupWithoutTarget(t *testing.T) {
 	removed := []string{
 		"deploy/page/gone.html",
 		"deploy/post/gone.html",
-		"deploy/media/post/a/1_480_thumb.jpg",
+		"deploy/media/post/a/1.jpg_480_thumb.jpg",
 		"deploy/search.html",
 		"deploy/search.json",
 	}

@@ -83,6 +83,11 @@ copies all the required theme resources (like fonts, styles, etc.) the static fi
 as well as generates the thumbnails for the content images whenever appropriate
 _(this default behavior can be disabled in the `config.yml`)_.
 
+Any previously generated files that no longer have a source
+(e.g. the page of a deleted post, the thumbnails of a deleted image,
+or the search files after disabling the search) are deleted.
+The images/videos of a deleted page / post are not: see _content errors_ below.
+
 Run the following command to start a simple http server to serve the generated site locally:
 
 ```shell
@@ -111,9 +116,24 @@ automatically regenerate the site on the fly, and see the changes dynamically re
 $ mbgen serve --watch-reload
 ```
 
+If the deleted page / post still has any media files, they are kept,
+and you can review and clean them up right from the error bar shown in the browser.
+
 ## Deployment
 
-You can upload the `deploy` dir to a remote server manually / using any tool of your choice.
+If you have `rsync` installed and available in your `PATH`, use the built-in `deploy` command
+to upload the site to a remote server
+(which should be accessible via SSH and have `rsync` installed/available as well):
+
+```shell
+$ mbgen deploy
+```
+
+This is the recommended way: it always runs `generate` first, so the uploaded site is never outdated,
+and nothing is uploaded if there are any content errors (e.g. media files of a deleted post that would stay public).
+
+Alternatively, you can upload the `deploy` dir manually / using any tool of your choice.
+In this case, make sure to run `mbgen generate` first, and to only upload the site if there are no errors.
 
 Ideally, the sub-dirs and files inside the `deploy` dir should be uploaded in the following order:
 
@@ -130,17 +150,7 @@ Anything that no longer exists in the `deploy` dir should only be deleted from t
 
 This way you can avoid broken links/refs on the site during the upload process.
 
-However, if you have `rsync` installed and available in your `PATH`,
-you don't have to handle the upload process manually and worry about the upload order of the files and directories.
-
-You can simply use the built-in `deploy` command to upload the generated site to a remote server
-(which should be accessible via SSH and have `rsync` installed/available as well),
-which would make sure to use the appropriate upload order (as outlined above):
-
-```shell
-$ mbgen deploy
-```
-
+The built-in `deploy` command takes care of all that.
 The `rsync` tool itself is invoked with the following options to upload the files:
 
 ```
@@ -201,6 +211,10 @@ $ mbgen help [command]
     * Media resolution logic first looks for the file in the post/page specific directory (`deploy/media/<type>/<id>`);
       if not found there, it falls back to `deploy/media/shared` directory
     * The implicit `{media}`/`{with-media}` directives (without file arguments) **never** list files from the shared media directory
+      (or from any sub-directories, e.g. `deploy/media/post/<id>/originals`: these files are uploaded along with the site,
+      but only shown if referenced by name, e.g. `{media:originals/1.jpg}`)
+    * A file that belongs to another post or page can't be used by its address (e.g. `![](/media/post/another-post/1.jpg)`):
+      this is a content error (see below), since the file may be gone as soon as that post or page is deleted
   ```
   ├── deploy
   │   ├── media
@@ -431,6 +445,10 @@ $ mbgen help [command]
     * _content errors_ — mistakes that prevent the site from being generated:
       * a content file name with characters that are not allowed in an ID
       * a link to a page / post that doesn't exist
+      * an image or any other media file that belongs to another page / post (see the shared media directory above)
+      * orphaned media files, i.e. the ones in `deploy/media/<type>/<id>` without a page / post with that ID,
+        e.g. because it was deleted or renamed: they would be uploaded along with the site
+        (run `mbgen cleanup media` to clean them up, or `mbgen cleanup media --dry-run` to only list them)
       * invalid `date`/`time`, or a missing `date` when it's required for feed generation
       * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
       * content directive property without a value (e.g. `{media(x):1.jpg}`)
@@ -438,8 +456,14 @@ $ mbgen help [command]
       * the `generate` command lists all the errors along with the corresponding files,
         and doesn't generate anything until these are fixed
       * when running `mbgen serve` with the `--admin` or `--watch-reload` flag,
-        the last good version of the site is served until the errors are fixed,
-        and the errors are displayed in the browser as well as in the terminal
+        the errors are displayed in the browser as well as in the terminal, and until they are fixed:
+        * a page / post with an error is served in its last good version, and a new or renamed one is left out;
+          all the others are up to date
+        * nothing is updated if there is no last good version to serve (e.g. after a restart),
+          if that version has an error by now (e.g. a link to a post that was deleted since),
+          or if the error is not in a single page / post (e.g. a `homePage` that doesn't exist)
+        * orphaned media files don't hold anything up: they are listed in a separate error bar,
+          which lets you review and clean them up
   * Custom/additional resources can be integrated on the global and/or theme level
     by placing a `head.html` file inside the `include` dir (for global level includes)
     and/or the `include/<theme-name>` dir (for theme level includes)
@@ -531,6 +555,7 @@ or can even be completely omitted from the config):
     * `rss.xml` - RSS 2.0 feed
     * `atom.xml` - Atom feed
     * `feed.json` - JSON Feed
+  - the files of the formats that are not specified are deleted
 * [optional] `feedPostCnt` - controls the maximum number of posts included in generated feeds
   - if not specified, the default value of `20` is used
 * [optional] `feedPostViewOnWebsiteLinkText` - controls the "view on website" link text appended to each post content in generated feeds
@@ -564,19 +589,25 @@ or can even be completely omitted from the config):
     since they only contain a limited number of posts (see `feedPostCnt`), new posts would never show up otherwise
 * [optional] `resizeOrigImages` - the original image resizing is disabled by default,
   unless this setting is set to `yes`
-  - `generate` command resizes the original images
-    (preserving the original image aspect ratio)
-    with the width/height (whichever one is larger)
+  - the original images with the width/height (whichever one is larger)
     exceeding the value specified in the `maxImgSize` option
     (whether it's the explicitly specified or the default one)
+    are resized (preserving the original image aspect ratio):
+    see `maxImgSize` below for when this happens
+  - the resized images replace the original files,
+    so make sure to keep a copy of the ones that might be needed in their full size
   - set this setting to `yes` to enable the original image resizing
 * [optional] `maxImgSize` - defines the max size (in pixels) for the original images
   - if not specified, the default value of `1920` is used
   - the original images with the width/height (whichever one is larger)
     exceeding this value are resized to fit the specified width/height
-    (while preserving the original image aspect ratio) if:
+    (while preserving the original image aspect ratio)
+    if the `resizeOrigImages` option is enabled, and:
+    - the `generate` or the `deploy` command is run, or the site is deployed via the admin interface
+      (in this case all the original images are inspected/resized)
+    - the `inspect` command is run with the `--fix` flag (all the original images as well)
     - an original image is uploaded via the admin interface (see the `serve` command with the `--admin` flag)
-    - the `inspect` command is run with the `--fix` flag (in this case all the original images are inspected/resized)
+    - an original image is added or replaced while the `serve` command is running with the `--watch-reload` flag
 * [optional] `useThumbs` - the thumbnail behavior (to optimize the page size / load time)
   is enabled by default, unless this setting is set to `no`:
     - `generate` command generates a number of thumbnails
@@ -586,6 +617,7 @@ or can even be completely omitted from the config):
       for each image inside the `deploy/media` sub-dirs
       with the file size (**in MB**) larger than the `thumbThreshold` value
       (whether it's the explicitly specified or the default one)
+    - the thumbnails are generated again if the original image is replaced (i.e. if its modification time is a different one)
     - all the `<img>` tags for the generated output (`.html` files)
       use the original image URL for the `href` attribute
       and the corresponding thumbnail URL for the `src` attribute
@@ -596,7 +628,7 @@ or can even be completely omitted from the config):
     - the following image formats are supported:
       - JPEG (`.jpg` and `.jpeg` file extensions)
       - PNG (`.png` file extension)
-    - set this setting to `no` to disable the thumbnail behavior
+    - set this setting to `no` to disable the thumbnail behavior (the existing thumbnails are deleted)
 * [optional] `thumbSizes` - defines the set of size values for the generated thumbnails,
   where each value corresponds to either the width or the height of the generated thumbnail
   (depending on which one is larger for the original image)
