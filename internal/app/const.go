@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.10"
+	appVersion                                  = "2.0.11"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -130,6 +130,8 @@ const (
 )
 
 var (
+	listPageDirNames = /* const */ []string{deployPostsDirName, deployTagsDirName, deployArchiveDirName, deployCollectionsDirName}
+
 	feedFileNames = /* const */ map[string]string{
 		feedFormatRSS:  feedFileNameRSS,
 		feedFormatAtom: feedFileNameAtom,

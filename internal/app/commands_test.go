@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -88,4 +89,49 @@ func TestCleanupContentDeletesOldFileOfHomePage(t *testing.T) {
 	_cleanup(config, commandCleanupTargetContent)
 	requireFiles(t, files[:1], false)
 	requireFiles(t, files[1:], true)
+}
+
+func TestCleanupContentDeletesFilesThatWereNotGenerated(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": "---\ndate: 2026-01-01\ntags:\n  - x\ncollections:\n  Games:\n    - One\n---\n\nText",
+		"posts/b.md": "---\ndate: 2026-02-01\ntags:\n  - only-b\n---\n\nText",
+		"pages/p.md": "Text",
+	})
+	requireErrorsContaining(t, generateSite(config))
+	generated := []string{
+		"deploy/index.html", "deploy/posts/index.html", "deploy/archive/index.html", "deploy/archive/2026-01/index.html",
+		"deploy/tags/index.html", "deploy/tags/x/index.html", "deploy/collections/games/index.html", "deploy/collections/games/one/index.html",
+	}
+	kept := []string{
+		// the root is also the place for the user's own files
+		"deploy/index (conflicted).html",
+		"deploy/archive/notes.txt",
+		"deploy/res/own.html",
+	}
+	copies := []string{
+		"deploy/posts/index (conflicted).html",
+		"deploy/archive/index-copy.html",
+		"deploy/archive/2026-01/2 (1).html",
+		"deploy/archive/2026-02/index (conflicted).html",
+		"deploy/tags/only-b/index (conflicted).html",
+		"deploy/collections/games/one/index~.html",
+	}
+	for _, path := range append(slices.Clone(kept), copies...) {
+		writeTestFile(t, path, "copy")
+	}
+	deleteFile("posts/b.md")
+	requireErrorsContaining(t, generateSite(config))
+	requireFiles(t, slices.Concat(generated, kept, copies), true)
+
+	_cleanup(config, commandCleanupTargetContent, commandCleanupOptionDryRun)
+	requireFiles(t, slices.Concat(generated, kept, copies), true)
+
+	_cleanup(config, commandCleanupTargetContent)
+	requireFiles(t, slices.Concat(generated, kept), true)
+	requireFiles(t, copies, false)
+	for _, dir := range []string{"deploy/archive/2026-02", "deploy/tags/only-b"} {
+		if dirExists(dir) {
+			t.Errorf("%s: an empty dir must not be left behind", dir)
+		}
+	}
 }

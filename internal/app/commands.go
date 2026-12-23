@@ -43,7 +43,8 @@ var (
 			" - <target> (optional) is one of the following:\n\n" +
 			"   - " + commandCleanupTargetContent + ": deletes all previously generated content (" + contentFileExtension + ") files\n" +
 			"     for which markdown (" + markdownFileExtension + ") content files no longer exist,\n" +
-			"     and the old file of a page that became the home page\n\n" +
+			"     the old file of a page that became the home page, and the " + contentFileExtension + " files that were not generated\n" +
+			"     in deploy/" + strings.Join(listPageDirNames, "/, deploy/") + "/ (e.g. copies made by a file sync tool)\n\n" +
 			"   - " + commandCleanupTargetThumbs + ": deletes all previously generated thumbnail files\n\n" +
 			"   - " + commandCleanupTargetSearch + ": deletes all previously generated search files\n\n" +
 			"   - " + commandCleanupTargetMedia + ": deletes all previously generated media directories\n" +
@@ -310,6 +311,9 @@ func _cleanup(config appConfig, commandArgs ...string) {
 				}
 			}
 		}
+		for _, dirName := range listPageDirNames {
+			targetCnt[commandCleanupTargetContent] += cleanupNotGeneratedFiles(filepath.Join(deployDirName, dirName), dryRun)
+		}
 	}
 	if cleanupThumbs {
 		resLoader := getResourceLoader(config)
@@ -417,6 +421,31 @@ func _cleanup(config appConfig, commandArgs ...string) {
 		lines = append(lines, fmt.Sprintf(" - %s: %d", t, targetCnt[t]))
 	}
 	sprintln(lines...)
+}
+
+// cleanupNotGeneratedFiles deletes e.g. the copies made by a file sync tool:
+// these still have the text of deleted posts, and would be deployed.
+func cleanupNotGeneratedFiles(listPagesDir string, dryRun bool) int {
+	cnt := 0
+	for _, entry := range readDirIfExists(listPagesDir) {
+		path := filepath.Join(listPagesDir, entry.Name())
+		if entry.IsDir() {
+			cnt += cleanupNotGeneratedFiles(path, dryRun)
+		} else if filepath.Ext(path) == contentFileExtension && !listPageFileNameRegexp.MatchString(entry.Name()) {
+			cnt++
+			if dryRun {
+				sprintln(" - [dry-run] delete file that was not generated: " + path)
+			} else {
+				deleteFile(path)
+				sprintln(" - deleted file that was not generated: " + path)
+			}
+		}
+	}
+	if !dryRun {
+		// fails for a dir that is not empty, which is exactly what is needed here
+		_ = os.Remove(listPagesDir)
+	}
+	return cnt
 }
 
 func _generate(config appConfig, commandArgs ...string) {

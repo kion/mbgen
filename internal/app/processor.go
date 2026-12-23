@@ -577,7 +577,7 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 // removeStaleListPages deletes the list pages left over from previous runs, since these may still show deleted posts.
 // Only the dirs with list pages are checked: going through the whole deploy dir (which includes media) takes longer.
 func removeStaleListPages(currentFiles map[string]struct{}) {
-	for _, dirName := range []string{deployPostsDirName, deployTagsDirName, deployArchiveDirName, deployCollectionsDirName} {
+	for _, dirName := range listPageDirNames {
 		removeStaleListPagesFromDir(filepath.Join(deployDirName, dirName), currentFiles)
 	}
 }
