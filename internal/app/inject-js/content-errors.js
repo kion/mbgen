@@ -23,7 +23,7 @@ function updateContentErrorBar() {
 
 function renderContentErrorBar(contentErrors) {
     if (contentErrors.length) {
-        document.body.insertAdjacentHTML('beforeend',
+        stickyBars().insertAdjacentHTML('afterbegin',
             '<section id="content-error-bar">' +
                 '<span class="title">Content Errors Found:</span>' +
                 '<ul></ul>' +

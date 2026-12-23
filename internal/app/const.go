@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.9"
+	appVersion                                  = "2.0.10"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -176,6 +176,7 @@ var (
 	hashTagRegex                     = /* const */ regexp.MustCompile(`^#[\p{L}\d][\p{L}\d_-]*`)
 	numericEntityRegexp              = /* const */ regexp.MustCompile(`^#(\d+|[xX][\da-fA-F]+);`)
 	linkRegexp                       = /* const */ regexp.MustCompile(`(?s)<a href="([^"]*)"[^>]*>(.*?)</a>`)
+	contentPathRegexp                = /* const */ regexp.MustCompile(`^/(page|post)/([^/]+)\.html$`)
 	relativeURLHrefRegexp            = /* const */ regexp.MustCompile(`href="(/[^"]*)"`)
 	// unparsedDirectiveRegexp matches a single leftover `{...}` directive (no nested braces or
 	// newlines) in rendered HTML — used to warn about typo'd/unknown content directives
@@ -190,6 +191,9 @@ var adminJS string
 
 //go:embed inject-js/watch-reload.js
 var watchReloadJS string
+
+//go:embed inject-js/sticky-bars.js
+var stickyBarsJS string
 
 //go:embed inject-js/content-errors.js
 var contentErrorsJS string

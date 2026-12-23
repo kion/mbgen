@@ -2,6 +2,7 @@ const supportedMediaFileExt = ['.jpg', '.jpeg', '.png', '.gif', '.mp4', '.mkv', 
 const supportedMediaFileExtStr = supportedMediaFileExt.join(',');
 const deployCommandAvailable = ":@@@:deploy-command-available:@@@:" === "true";
 const contentErrorStatusCode = 422;
+const linkedStatusCode = 409;
 
 (function() {
     renderAdmin();
@@ -251,6 +252,11 @@ function adminDelete(entryType, entryId, contentEntryEl) {
                 } else {
                     contentEntryEl.remove();
                 }
+            } else if (xhr.status === linkedStatusCode) {
+                showLinkBar('delete ' + typeIdPath,
+                    typeIdPath + ' was not deleted',
+                    'Change or remove the links to it first:',
+                    JSON.parse(xhr.responseText));
             } else {
                 alert('failed to delete: ' + xhr.responseText);
                 console.error('failed to delete ' + typeIdPath + ': ' + xhr.responseText);

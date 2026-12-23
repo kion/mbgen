@@ -35,10 +35,7 @@ func process(pages []page, posts []post,
 		posts[i].collItemPostCnt = itemPostCnt
 		for _, title := range posts[i].MetaCollections {
 			if mc, ok := metaColls[normalizeURIString(title)]; ok {
-				link := "/" + deployPageDirName + "/" + mc.PageId + contentFileExtension
-				if mc.PageId == resLoader.config.homePage {
-					link = "/"
-				}
+				link := contentLink(contentRef{Page, mc.PageId}, resLoader.config)
 				posts[i].metaCollGroups = append(posts[i].metaCollGroups, postCollectionGroup{Title: mc.Title, Link: link})
 			}
 		}
@@ -88,7 +85,7 @@ func processPages(pages []page, collections []collectionData, listPages listPage
 			// a page embedding collections via {collection:...} directives is always (re)processed
 			// — its output depends on post data, not just its own file; the same goes for links to list pages
 			if !page.skipProcessing || len(page.CollectionRefs) > 0 || listPages.isLinkedIn(page.Body) {
-				page.Body = listPages.unlinkMissing(page.Body)
+				page.Body = linkToHomePage(listPages.unlinkMissing(page.Body), resLoader.config)
 				if len(page.CollectionRefs) > 0 {
 					page.Body = renderEmbeddedCollections(page.Body, collections, resLoader)
 				}
@@ -180,6 +177,7 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 				post.Body = listPages.unlinkMissing(post.Body)
 				post.skipProcessing = false
 			}
+			post.Body = linkToHomePage(post.Body, config)
 			pTitle := title
 			if post.Title != "" {
 				pTitle = title + " - " + post.Title
@@ -566,6 +564,7 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 	pStats.genCnt = generatedCnt
 	removeStaleListPages(currentFiles)
 	removeStaleFeeds(config, currentFiles)
+	removeOldFileOfHomePage(config)
 	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	processImgThumbnails(sharedMediaDirPath, config)
@@ -592,6 +591,18 @@ func removeStaleFeeds(config appConfig, currentFiles map[string]struct{}) {
 			deleteFile(path)
 			println(" - deleted feed without posts: " + path)
 		}
+	}
+}
+
+// removeOldFileOfHomePage deletes what is left from before the page became the home page:
+// it would stay online, and never be updated again.
+func removeOldFileOfHomePage(config appConfig) {
+	if config.homePage == "" {
+		return
+	}
+	path := filepath.Join(deployDirName, deployPageDirName, config.homePage+contentFileExtension)
+	if deleteIfExists(path) {
+		println(" - deleted old file of the home page: " + path)
 	}
 }
 
@@ -706,7 +717,7 @@ func generateFeeds(posts []post, listPages listPageLinks, config appConfig, hand
 		itemTitle := buildFeedItemTitle(p)
 
 		// build feed item content excerpt
-		itemContent := listPages.unlinkMissing(buildFeedItemExcerpt(p, config))
+		itemContent := linkToHomePage(listPages.unlinkMissing(buildFeedItemExcerpt(p, config)), config)
 
 		// construct item URL (deployPostDirName is "post", not "deploy/post")
 		itemURL := fmt.Sprintf("%s/%s/%s%s", config.siteBaseURL, deployPostDirName, p.Id, contentFileExtension)

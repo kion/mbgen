@@ -1,8 +1,6 @@
 package app
 
 import (
-	"html"
-	"net/url"
 	"path"
 	"strings"
 )
@@ -27,7 +25,7 @@ func existingListPages(posts []post, collections []collectionData, config appCon
 			existing[deployCollectionsDirName+"/"+coll.URI+"/"+item.URI] = struct{}{}
 		}
 	}
-	return listPageLinks{siteBaseURL: strings.TrimRight(config.siteBaseURL, "/"), existing: existing}
+	return listPageLinks{siteBaseURL: config.siteBaseURL, existing: existing}
 }
 
 func (l listPageLinks) isLinkedIn(body string) bool {
@@ -52,11 +50,7 @@ func (l listPageLinks) unlinkMissing(body string) string {
 
 // listPage returns e.g. `tags/x` for `/tags/x/`, or an empty string if it's not the address of a tag or a collection.
 func (l listPageLinks) listPage(href string) string {
-	u, err := url.Parse(strings.TrimPrefix(html.UnescapeString(href), l.siteBaseURL))
-	if err != nil || u.Host != "" {
-		return ""
-	}
-	listPage := u.Path
+	listPage := sitePath(href, l.siteBaseURL)
 	if listPageFileNameRegexp.MatchString(path.Base(listPage)) {
 		listPage = path.Dir(listPage)
 	} else if path.Ext(listPage) != "" {

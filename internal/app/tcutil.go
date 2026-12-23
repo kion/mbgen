@@ -252,7 +252,7 @@ func processDirectives(templateMarkup string, resLoader resourceLoader) string {
 				}
 				var link string
 				if ceType != UndefinedContentEntityType {
-					link = "/" + strings.ToLower(ceType.String()) + "/" + entryId + contentFileExtension
+					link = contentLink(contentRef{ceType, entryId}, resLoader.config)
 				}
 				templateMarkup = strings.Replace(templateMarkup, placeholder, link, 1)
 			}

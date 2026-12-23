@@ -721,3 +721,20 @@ func TestAdminMediaDeleteRequiresFileName(t *testing.T) {
 		http.StatusBadRequest, "file name is required")
 	requireFiles(t, []string{"deploy/media/post/a/1.mp4"}, true)
 }
+
+func TestStickyBarsScriptComesBeforeTheScriptsUsingIt(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nText"})
+	requireErrorsContaining(t, generateSite(config))
+	content := adminRequest(t, config, http.MethodGet, "/post/a.html", "").Body.String()
+	last := -1
+	for _, function := range []string{"function showLinkBar(", "function updateContentErrorBar(", "function adminDelete("} {
+		if strings.Count(content, function) != 1 {
+			t.Errorf("expected %q once", function)
+		}
+		position := strings.Index(content, function)
+		if position < last {
+			t.Errorf("%q comes too early", function)
+		}
+		last = position
+	}
+}

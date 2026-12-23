@@ -42,7 +42,8 @@ var (
 		usage: "mbgen cleanup [<target>] [" + commandCleanupOptionDryRun + "]\n\n" +
 			" - <target> (optional) is one of the following:\n\n" +
 			"   - " + commandCleanupTargetContent + ": deletes all previously generated content (" + contentFileExtension + ") files\n" +
-			"     for which markdown (" + markdownFileExtension + ") content files no longer exist\n\n" +
+			"     for which markdown (" + markdownFileExtension + ") content files no longer exist,\n" +
+			"     and the old file of a page that became the home page\n\n" +
 			"   - " + commandCleanupTargetThumbs + ": deletes all previously generated thumbnail files\n\n" +
 			"   - " + commandCleanupTargetSearch + ": deletes all previously generated search files\n\n" +
 			"   - " + commandCleanupTargetMedia + ": deletes all previously generated media directories\n" +
@@ -265,12 +266,18 @@ func _cleanup(config appConfig, commandArgs ...string) {
 					deployPageEntryFileName := deployPageEntryInfo.Name()
 					pageId := deployPageEntryFileName[:len(deployPageEntryFileName)-len(filepath.Ext(deployPageEntryFileName))]
 					markdownPageFilePath := fmt.Sprintf("%s%c%s", markdownPagesDirName, os.PathSeparator, pageId+markdownFileExtension)
+					reason := ""
 					if !fileExists(markdownPageFilePath) {
+						reason = "page markdown file no longer exists: " + markdownPageFilePath
+					} else if pageId == config.homePage {
+						reason = "page is the home page now: " + markdownPageFilePath
+					}
+					if reason != "" {
 						deployPageFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, deployPageDirName, os.PathSeparator, deployPageEntryFileName)
 						if dryRun {
 							sprintln(" - [dry-run] delete page content file: " + deployPageFilePath)
 						} else {
-							sprintln(" - page markdown file no longer exists: " + markdownPageFilePath)
+							sprintln(" - " + reason)
 							deleteFile(deployPageFilePath)
 							sprintln(" - deleted page content file: " + deployPageFilePath)
 						}

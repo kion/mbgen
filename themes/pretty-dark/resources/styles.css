@@ -982,20 +982,79 @@ header .links a.admin-link {
     font-size: 1.2rem;
 }
 
-#content-error-bar {
+#sticky-bars {
     /* not fixed, so that it never covers the end of the page or the shared media buttons */
     position: sticky;
     bottom: 0;
     z-index: 1000;
     flex-shrink: 0;
+    max-height: 80vh;
+    overflow: auto;
+}
+
+#sticky-bars:not(:empty) {
+    margin-top: 1em;
+}
+
+#sticky-bars > :first-child {
+    border-radius: 4px 4px 0 0;
+}
+
+#content-error-bar,
+.link-bar {
     max-height: 40vh;
     overflow: auto;
-    margin-top: 1em;
+    box-sizing: border-box;
+    font-family: SourceCodePro, monospace;
+}
+
+#content-error-bar {
     padding: 1em;
-    border-radius: 4px 4px 0 0;
     background-color: #7a1f1f;
     color: #fff;
-    font-family: SourceCodePro, monospace;
+}
+
+.link-bar {
+    background-color: #3c3f41;
+    border: 2px solid #cc0000;
+    border-bottom: none;
+    color: #ddd;
+}
+
+.link-bar a {
+    color: #FF9C57;
+}
+
+.link-bar .caption {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 1em;
+    padding: 0.75em 1em;
+    border-bottom: 2px dashed #555;
+    background-color: inherit;
+    color: #fff;
+    font-size: 1.1em;
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.link-bar .details {
+    padding: 1em;
+}
+
+.link-bar .close {
+    padding: 0;
+    border: none;
+    background: none;
+    color: #cc0000;
+    font-size: 1.2rem;
+    cursor: pointer;
+    &:hover {
+        color: #ff0000;
+    }
 }
 
 #content-error-bar ul {
@@ -1004,7 +1063,14 @@ header .links a.admin-link {
     list-style-type: '- ';
 }
 
-#content-error-bar li {
+.link-bar ul {
+    margin: 0.5em 0 0;
+    padding-left: 3ch;
+    list-style-type: disc;
+}
+
+#content-error-bar li,
+.link-bar li {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }

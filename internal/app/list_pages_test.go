@@ -239,3 +239,46 @@ func TestListPagesAreKeptWhileThereAreContentErrors(t *testing.T) {
 	requireErrorsContaining(t, generateSite(config), "a.md: tags: expected a list")
 	requireFiles(t, all, true)
 }
+
+func TestPageThatBecomesHomePageLosesItsOldFile(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/about.md": "---\ndate: 2026-01-01\n---\n\nText",
+		"pages/about.md": "About text",
+		"pages/other.md": "Other text",
+	})
+	generate := map[string]func() []string{
+		"generate": func() []string { return generateSite(config) },
+		"serve":    func() []string { return regenerate(config, getResourceLoader(config)) },
+	}
+	for name, run := range generate {
+		t.Run(name, func(t *testing.T) {
+			config.homePage = ""
+			requireErrorsContaining(t, generateSite(config))
+			requireFiles(t, []string{"deploy/page/about.html"}, true)
+
+			config.homePage = "about"
+			clear(pageCacheData)
+			requireErrorsContaining(t, run())
+			requireFiles(t, []string{"deploy/page/about.html"}, false)
+			requireFiles(t, []string{"deploy/page/other.html", "deploy/post/about.html"}, true)
+			if content := readTestFile(t, "deploy/index.html"); !strings.Contains(content, "About text") {
+				t.Errorf("unexpected home page: %q", content)
+			}
+
+			config.homePage = "other"
+			clear(pageCacheData)
+			requireErrorsContaining(t, run())
+			requireFiles(t, []string{"deploy/page/other.html"}, false)
+			requireFiles(t, []string{"deploy/page/about.html"}, true)
+		})
+	}
+}
+
+func TestOldFileOfHomePageStaysWhileThereAreContentErrors(t *testing.T) {
+	config := newTestSite(t, map[string]string{"pages/about.md": "Text"})
+	requireErrorsContaining(t, generateSite(config))
+	writeTestFile(t, "pages/about.md", "[x]({%post:gone%})")
+	config.homePage = "about"
+	requireErrorsContaining(t, generateSite(config), `links to post "gone"`)
+	requireFiles(t, []string{"deploy/page/about.html"}, true)
+}

@@ -54,7 +54,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					if admin || watch != nil {
 						html = strings.Replace(html,
 							bodyClosingTag,
-							jsOpeningTag+contentErrorsJS+jsClosingTag+bodyClosingTag,
+							jsOpeningTag+stickyBarsJS+contentErrorsJS+jsClosingTag+bodyClosingTag,
 							1)
 					}
 					if admin {
@@ -176,6 +176,15 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 			ceId := request.URL.Query().Get("id")
 			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
 			if fileExists(mdContentFilePath) {
+				if linking := contentLinkingTo(contentRef{contentEntityTypeFromString(ceType), ceId}, config, resLoader); len(linking) > 0 {
+					data, err := json.Marshal(linking)
+					check(err)
+					writer.Header().Set("Content-Type", "application/json")
+					writer.WriteHeader(http.StatusConflict)
+					_, err = writer.Write(data)
+					check(err)
+					return
+				}
 				// ==================================================
 				// delete the markdown file
 				// ==================================================

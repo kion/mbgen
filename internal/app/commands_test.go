@@ -68,3 +68,24 @@ func TestStatsWritesNothing(t *testing.T) {
 		t.Errorf("stats must not write any files, got %v", entries)
 	}
 }
+
+func TestCleanupContentDeletesOldFileOfHomePage(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"pages/about.md": "Text",
+		"pages/other.md": "Text",
+		"posts/about.md": "---\ndate: 2026-01-01\n---\n\nText",
+	})
+	requireErrorsContaining(t, generateSite(config))
+	files := []string{"deploy/page/about.html", "deploy/page/other.html", "deploy/post/about.html"}
+
+	_cleanup(config, commandCleanupTargetContent)
+	requireFiles(t, files, true)
+
+	config.homePage = "about"
+	_cleanup(config, commandCleanupTargetContent, commandCleanupOptionDryRun)
+	requireFiles(t, files, true)
+
+	_cleanup(config, commandCleanupTargetContent)
+	requireFiles(t, files[:1], false)
+	requireFiles(t, files[1:], true)
+}

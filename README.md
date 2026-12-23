@@ -345,8 +345,10 @@ $ mbgen help [command]
     ```
   * The following content directives are supported:
     * `{%<entry-type>:<entry-id>%}` — renders a URI to the given `<entry-id>` of the given `<entry-type>`, e.g.:
-      * `[Sample Page]({%page:sample-page%})` — would render a link with title `Sample Page` to the page defined in the `pages/sample-project.md`
+      * `[Sample Page]({%page:sample-page%})` — would render a link with title `Sample Page` to the page defined in the `pages/sample-page.md`
       * `[Sample Post 1]({%post:sample-post-1%})` — would render a link with title `Sample Post 1` to the post defined in the `posts/sample-post-1.md`
+      * a link to a page / post that doesn't exist is a content error (see below), no matter how it's written, e.g. also `[Sample Post 1](/post/sample-post-1.html)`;
+        the admin interface refuses to delete a page / post while others link to it, and shows links to these
     * `#<tag>` — renders a hashtag link to the corresponding tag page
       * links to a tag / collection page are only rendered if there is a post with that tag / collection
         (i.e. listed in its YAML metadata), otherwise the link text is rendered as plain text,
@@ -428,6 +430,7 @@ $ mbgen help [command]
       * each warning lists the source Markdown file and the offending directive
     * _content errors_ — mistakes that prevent the site from being generated:
       * a content file name with characters that are not allowed in an ID
+      * a link to a page / post that doesn't exist
       * invalid `date`/`time`, or a missing `date` when it's required for feed generation
       * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
       * content directive property without a value (e.g. `{media(x):1.jpg}`)
@@ -491,6 +494,7 @@ or can even be completely omitted from the config):
 * [optional] `homePage` - an id of the page to use as the site's home page
   - for example, if there was a `pages/sample-page.md` content file,
     it would be possible to set the value to `sample-page`
+  - links to this page (e.g. `{%page:sample-page%}`) lead to the home page
 * [optional] `generateArchive` - the posts archive generation is enabled by default,
   unless this setting is set to `no`
   - `generate` command generates an archive index page,

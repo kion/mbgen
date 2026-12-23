@@ -28,12 +28,12 @@ func contentErrors(pages []page, posts []post, config appConfig) []string {
 		errs = append(errs, filepath.Join(dir, id+markdownFileExtension)+": "+err)
 	}
 	for _, p := range pages {
-		for _, err := range p.Errors {
+		for _, err := range append(brokenLinkErrors(p.Body, pages, posts, config), p.Errors...) {
 			addFileError(markdownPagesDirName, p.Id, err)
 		}
 	}
 	for i, p := range posts {
-		for _, err := range p.Errors {
+		for _, err := range append(brokenLinkErrors(p.Body, pages, posts, config), p.Errors...) {
 			addFileError(markdownPostsDirName, p.Id, err)
 		}
 		// the first and the last post define the feed timestamps, even when they are not part of the feed
