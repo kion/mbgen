@@ -23,19 +23,28 @@ import (
 
 var mainTemplateMarkup string
 
-var markdown = /* const */ goldmark.New(
-	goldmark.WithExtensions(
-		meta.Meta,
-		extension.Strikethrough,
-		extension.DefinitionList,
-		extension.Table,
-		extension.Linkify,
-		// TODO: support an option to include extension.CJK (?)
-	),
-	goldmark.WithRendererOptions(
-		gmhtml.WithHardWraps(),
-	),
+var (
+	markdown = /* const */ newMarkdown(hashtagExtension{})
+	// hashtags are not linked in feeds
+	feedMarkdown = /* const */ newMarkdown()
 )
+
+func newMarkdown(extensions ...goldmark.Extender) goldmark.Markdown {
+	return goldmark.New(
+		goldmark.WithExtensions(
+			meta.Meta,
+			extension.Strikethrough,
+			extension.DefinitionList,
+			extension.Table,
+			extension.Linkify,
+			// TODO: support an option to include extension.CJK (?)
+		),
+		goldmark.WithExtensions(extensions...),
+		goldmark.WithRendererOptions(
+			gmhtml.WithHardWraps(),
+		),
+	)
+}
 
 func parseContent(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]page, []post, []string) {
 	pages := parsePages(config, resLoader, thumbHandler, useCache)
@@ -143,7 +152,7 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 func parsePage(pageId string, content string, config appConfig, resLoader resourceLoader) page {
 	page := page{Id: pageId}
 	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Page, pageId, content, config, resLoader)
-	page.Errors = errs
+	page.Errors = append(contentIdErrors(pageId), errs...)
 	var buf bytes.Buffer
 	context := parser.NewContext()
 	err := markdown.Convert([]byte(content), &buf, parser.WithContext(context))
@@ -189,7 +198,7 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 	}
 	// ================================================================================
 	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Post, postId, content, config, resLoader)
-	post.Errors = errs
+	post.Errors = append(contentIdErrors(postId), errs...)
 	post.FeedContent = rawBodyContent // store cleaned markdown for feed generation
 	var buf bytes.Buffer
 	context := parser.NewContext()
@@ -451,10 +460,6 @@ func parseDirectiveProps(propStr string, directive string, errs *[]string) map[s
 }
 
 func processInnerDirectives(content string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string, errs *[]string) string {
-	content = hashTagRegex.ReplaceAllStringFunc(content, func(match string) string {
-		tag := match[1:] // strip leading '#'; regex guarantees '#' + tag chars
-		return fmt.Sprintf(hashTagMarkdownReplacementFormat, tag, normalizeURIString(tag))
-	})
 	tagAutoLinkPlaceholders := tagAutoLinkPlaceholderRegexp.FindAllStringSubmatch(content, -1)
 	if tagAutoLinkPlaceholders != nil {
 		for _, talp := range tagAutoLinkPlaceholders {

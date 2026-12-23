@@ -109,6 +109,9 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				if ceId == "" {
 					http.Error(writer, "ID is required", http.StatusBadRequest)
 					return
+				} else if err := validateContentId(ceId); err != nil {
+					http.Error(writer, err.Error(), http.StatusBadRequest)
+					return
 				} else {
 					mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
 					if fileExists(mdContentFilePath) {
@@ -273,6 +276,11 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				}
 			} else if request.Method == http.MethodDelete {
 				fileName := request.URL.Query().Get("fileName")
+				// every file name starts with an empty one, so all the files would be deleted
+				if fileName == "" {
+					http.Error(writer, "file name is required", http.StatusBadRequest)
+					return
+				}
 				if dirExists(mediaDirPath) {
 					mediaFileNames, err := listFilesByExt(mediaDirPath, videoFileExtensions...)
 					if err == nil {

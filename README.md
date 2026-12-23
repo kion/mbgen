@@ -216,6 +216,8 @@ $ mbgen help [command]
   ```
 * Content files are a combination of the content body in the Markdown format
   along with Yaml formatted metadata in the beginning of the file
+  * The name of a content file (without the `.md` extension) is the ID of the page / post;
+    an ID can consist of letters (`a`-`z`, `A`-`Z`), digits, hyphens (`-`), and underscores (`_`)
   * A post's tag list is exclusively controlled by the YAML metadata `tags` section —
     tag link directives in the body (`#<tag>`, `{%tag%}`, `{%tag:<tag>%}`) render links only
     and do **not** affect the tag list
@@ -334,6 +336,7 @@ $ mbgen help [command]
       * `[Sample Page]({%page:sample-page%})` — would render a link with title `Sample Page` to the page defined in the `pages/sample-project.md`
       * `[Sample Post 1]({%post:sample-post-1%})` — would render a link with title `Sample Post 1` to the post defined in the `posts/sample-post-1.md`
     * `#<tag>` — renders a hashtag link to the corresponding tag page
+      * a `#` inside a link or code is left as is; to keep any other one from becoming a hashtag link, write it as `\#`
       * if you need to render custom / multi-word link text, use one of the following alternatives:
         * `{%tag%}` (used as a Markdown link URL) — renders a URI to the tag page, auto-deriving the tag from the link text, e.g.:
           * `[Multi Word Tag]({%tag%})` — renders a link to `/tags/multi-word-tag/` with `Multi Word Tag` as link text
@@ -409,6 +412,7 @@ $ mbgen help [command]
         backticks) is ignored
       * each warning lists the source Markdown file and the offending directive
     * _content errors_ — mistakes that prevent the site from being generated:
+      * a content file name with characters that are not allowed in an ID
       * invalid `date`/`time`, or a missing `date` when it's required for feed generation
       * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
       * content directive property without a value (e.g. `{media(x):1.jpg}`)

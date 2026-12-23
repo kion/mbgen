@@ -126,7 +126,7 @@ function adminCreatePage(pId) {
     const pageId = prompt('Page ID:', pId);
     if (pageId) {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/admin-create?type=page&id=' + pageId, false);
+        xhr.open('POST', '/admin-create?type=page&id=' + encodeURIComponent(pageId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
             if (xhr.status === 201) {
@@ -144,7 +144,7 @@ function adminCreatePost(pId) {
     const postId = prompt('Post ID:', pId);
     if (postId) {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/admin-create?type=post&id=' + postId, false);
+        xhr.open('POST', '/admin-create?type=post&id=' + encodeURIComponent(postId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
             if (xhr.status === 201) {
@@ -164,7 +164,7 @@ function adminEdit(entryType, entryId, contentEntryEl) {
     const entryEditElId = 'admin-edit-' + entryTypeId;
     if (!document.getElementById(entryEditElId)) {
         const xhr = new XMLHttpRequest();
-        xhr.open('GET', '/admin-edit?type=' + entryType + '&id=' + entryId, false);
+        xhr.open('GET', '/admin-edit?type=' + entryType + '&id=' + encodeURIComponent(entryId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
             if (xhr.status === 200) {
@@ -197,7 +197,7 @@ function adminEdit(entryType, entryId, contentEntryEl) {
                 const entryEditSaveEl = document.getElementById(entryEditElId + '-save');
                 entryEditSaveEl.onclick = function() {
                     const xhr = new XMLHttpRequest();
-                    xhr.open('POST', '/admin-edit?type=' + entryType + '&id=' + entryId, false);
+                    xhr.open('POST', '/admin-edit?type=' + entryType + '&id=' + encodeURIComponent(entryId), false);
                     xhr.setRequestHeader('Content-Type', 'text/markdown');
                     xhr.send(contentEditor.value());
                     if (xhr.readyState === XMLHttpRequest.DONE) {
@@ -237,7 +237,7 @@ function adminDelete(entryType, entryId, contentEntryEl) {
     const typeIdPath = entryType + '/' + entryId;
     if (confirm('Are you sure you want to delete ' + typeIdPath + '?')) {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/admin-delete?type=' + entryType + '&id=' + entryId, false);
+        xhr.open('POST', '/admin-delete?type=' + entryType + '&id=' + encodeURIComponent(entryId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
             updateContentErrorBar();
@@ -265,7 +265,7 @@ function adminMedia(entryType, entryId, contentEntryEl) {
     const entryMediaElId = 'admin-media-' + entryTypeId;
     if (!document.getElementById(entryMediaElId)) {
         const xhr = new XMLHttpRequest();
-        xhr.open('GET', '/admin-media?type='+ entryType + '&id=' + entryId, false);
+        xhr.open('GET', '/admin-media?type='+ entryType + '&id=' + encodeURIComponent(entryId), false);
         xhr.send();
         if (xhr.readyState === XMLHttpRequest.DONE) {
             if (xhr.status === 200) {
@@ -290,7 +290,7 @@ function adminMedia(entryType, entryId, contentEntryEl) {
                     '</div>';
                 mediaEditorEl.outerHTML = (hasMedia ? xhr.responseText : '') + dropZoneHtml;
                 const handleMediaFormData = function(entryType, entryId, mediaUploadFormData) {
-                    uploadMediaFormData('/admin-media?type=' + entryType + '&id=' + entryId, mediaUploadFormData,
+                    uploadMediaFormData('/admin-media?type=' + entryType + '&id=' + encodeURIComponent(entryId), mediaUploadFormData,
                         function(responseText){
                             mediaEditorEl = contentEl.getElementsByClassName('admin-media')[0];
                             mediaEditorEl.outerHTML = responseText;
@@ -349,7 +349,7 @@ function adminMedia(entryType, entryId, contentEntryEl) {
                     mediaDeleteEl.onclick = function() {
                         if (confirm('Are you sure you want to delete ' + entryId + '/' + fileName + '?')) {
                             const xhr = new XMLHttpRequest();
-                            xhr.open('DELETE', '/admin-media?type='+ entryType + '&id=' + entryId + '&fileName=' + fileName, false);
+                            xhr.open('DELETE', '/admin-media?type='+ entryType + '&id=' + encodeURIComponent(entryId) + '&fileName=' + encodeURIComponent(fileName), false);
                             xhr.send();
                             if (xhr.readyState === XMLHttpRequest.DONE) {
                                 updateContentErrorBar();
@@ -489,7 +489,7 @@ function adminSharedMedia() {
                 deleteEl.onclick = function() {
                     if (confirm('Are you sure you want to delete shared/' + fileName + '?')) {
                         const delXhr = new XMLHttpRequest();
-                        delXhr.open('DELETE', '/admin-media?type=shared&fileName=' + fileName, false);
+                        delXhr.open('DELETE', '/admin-media?type=shared&fileName=' + encodeURIComponent(fileName), false);
                         delXhr.send();
                         if (delXhr.readyState === XMLHttpRequest.DONE) {
                             if (delXhr.status === 205) {

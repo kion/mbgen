@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.7"
+	appVersion                                  = "2.0.8"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -35,7 +35,6 @@ const (
 	searchIndexFileName                         = "search.json"
 	searchJSFileName                            = "search.js"
 	directivePlaceholderReplacementFormat       = ":@@@:%s:@@@:"
-	hashTagMarkdownReplacementFormat            = "[#%s](/" + deployTagsDirName + "/%s/)"
 	markdownPagesDirName                        = "pages"
 	markdownPostsDirName                        = "posts"
 	markdownFileExtension                       = ".md"
@@ -139,6 +138,9 @@ var (
 	tagAutoLinkPlaceholderRegexp         = /* const */ regexp.MustCompile(`\[([^\]]+)\]\(\{%\s*tag\s*%\}\)`)
 	tagLinkPlaceholderRegexp             = /* const */ regexp.MustCompile(`{%\s*tag\s*:\s*([\w\s-]+)\s*%}`)
 	searchLinkPlaceholderRegexp          = /* const */ regexp.MustCompile(`{%\s*search\s*:\s*([^{}%]+)\s*%}`)
+	contentIdRegexp                      = /* const */ regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	invalidContentIdCharsRegexp          = /* const */ regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+	homePageOptionRegexp                 = /* const */ regexp.MustCompile(`(?m)^homePage[ \t]*:.*$`)
 	contentLinkPlaceholderRegexp         = /* const */ regexp.MustCompile(`{%\s*([\w-_]+)\s*:\s*([\w-_]+)\s*%}`)
 	mediaPlaceholderRegexp               = /* const */ regexp.MustCompile(`{\s*media(\([\s\w=,]+\))?\s*([:|][^{}]*)?\s*}`)
 	collectionDirectiveRegexp            = /* const */ regexp.MustCompile(`{\s*collection\s*:\s*([^{}]+?)\s*}`)
@@ -160,7 +162,8 @@ var (
 	colPlaceholderRegexp             = /* const */ regexp.MustCompile(`(?s)\{\s*col\s*(\(([\s\w=,]+)\))?\s*\}(.*?)\{/\}`)
 	pWrapperAroundPlaceholdersRegexp = /* const */ regexp.MustCompile(`(?s)<p>\s*((?::@@@:[\w-]+:@@@:\s*(?:<br\s*/?>\s*)?)+)</p>`)
 	brTagRegexp                      = /* const */ regexp.MustCompile(`<br\s*/?>`)
-	hashTagRegex                     = /* const */ regexp.MustCompile(`#([\p{L}\d][\p{L}\d_-]*)`)
+	hashTagRegex                     = /* const */ regexp.MustCompile(`^#[\p{L}\d][\p{L}\d_-]*`)
+	numericEntityRegexp              = /* const */ regexp.MustCompile(`^#(\d+|[xX][\da-fA-F]+);`)
 	relativeURLHrefRegexp            = /* const */ regexp.MustCompile(`href="(/[^"]*)"`)
 	// unparsedDirectiveRegexp matches a single leftover `{...}` directive (no nested braces or
 	// newlines) in rendered HTML — used to warn about typo'd/unknown content directives

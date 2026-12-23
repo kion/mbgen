@@ -806,11 +806,11 @@ func buildFeedItemExcerpt(p post, config appConfig) string {
 
 	// convert the markdown excerpt to HTML (preserves formatting)
 	var buf bytes.Buffer
-	err := markdown.Convert([]byte(excerptMarkdown), &buf)
+	err := feedMarkdown.Convert([]byte(excerptMarkdown), &buf)
 	check(err)
 	htmlExcerpt := strings.TrimSpace(buf.String())
 
-	// convert relative URLs to absolute (for hashtag links, etc.)
+	// convert relative URLs to absolute
 	htmlExcerpt = convertRelativeURLsToAbsolute(htmlExcerpt, config.siteBaseURL)
 
 	// build the "view on website" link

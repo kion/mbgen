@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -690,4 +691,33 @@ func TestSimultaneousUpdates(t *testing.T) {
 	for i := range 20 {
 		requireFiles(t, []string{"deploy/post/new-" + fmt.Sprintf("%02d", i) + ".html"}, true)
 	}
+}
+
+func TestAdminCreateAcceptsOnlyValidIds(t *testing.T) {
+	config := newTestSite(t, nil)
+	config.homePage = ""
+	for _, id := range []string{"my idea", "my.idea", "моя-идея", "a#b", "a&b", "a/b", "../a", ".a", `a\b`, "a\n"} {
+		requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-create?type=post&id="+url.QueryEscape(id), ""),
+			http.StatusBadRequest, "invalid ID")
+	}
+	if posts := readDirIfExists(markdownPostsDirName); len(posts) > 0 {
+		t.Errorf("no post must be created, got %v", posts)
+	}
+
+	createDir(markdownPostsDirName)
+	createDir(markdownPagesDirName)
+	for _, id := range []string{"my-idea", "My_Idea-2", "2026-01-01"} {
+		requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-create?type=post&id="+id, ""), http.StatusCreated, "")
+		requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-create?type=page&id="+id, ""), http.StatusCreated, "")
+	}
+}
+
+func TestAdminMediaDeleteRequiresFileName(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md":                "---\ndate: 2026-01-01\n---\n\nText",
+		"deploy/media/post/a/1.mp4": "fake",
+	})
+	requireResponse(t, adminRequest(t, config, http.MethodDelete, "/admin-media?type=post&id=a&fileName=", ""),
+		http.StatusBadRequest, "file name is required")
+	requireFiles(t, []string{"deploy/media/post/a/1.mp4"}, true)
 }

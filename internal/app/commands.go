@@ -72,11 +72,13 @@ var (
 			" - original images that exceed the `maxImgSize` config option value\n" +
 			" - tag URIs that appear with more than one distinct title across posts (report-only, no auto-fix)\n" +
 			" - collection/item URIs that appear with more than one distinct title across posts (report-only, no auto-fix)\n" +
-			" - content errors (e.g. invalid dates, malformed tags or directive properties, meta collection conflicts) that would fail the generate command\n" +
+			" - content errors (e.g. invalid IDs, invalid dates, malformed tags or directive properties, meta collection conflicts) that would fail the generate command\n" +
 			" - collection directive and meta collection reference issues (unknown collections, directive used in a post, etc.)\n\n" +
 			"optional flags:\n" +
 			" " + commandInspectOptionFix + ": automatically fixes all auto-fixable issues; namely:\n" +
-			"   - resize and replace the original images that exceed the `maxImgSize` config option value\n\n",
+			"   - resize and replace the original images that exceed the `maxImgSize` config option value\n" +
+			"   - rename the pages/posts with invalid characters in the ID (a single one is replaced with `-`, several in a row with `_`),\n" +
+			"     along with their media dirs, and update the links to them\n\n",
 		reqConfig: true,
 		optArgCnt: 1,
 	}
@@ -420,6 +422,7 @@ func _inspect(config appConfig, commandArgs ...string) {
 	if commandArgs != nil && len(commandArgs) > 0 {
 		if len(commandArgs) == 1 {
 			if commandArgs[0] == commandInspectOptionFix {
+				fixInvalidContentIds(config)
 				processOriginalMediaFiles(config, false)
 			} else {
 				sprintln("error: invalid inspect command argument: " + commandArgs[0])
@@ -447,8 +450,8 @@ func _inspect(config appConfig, commandArgs ...string) {
 			}
 		}
 		directiveIssues := reportContentWarnings(pages, posts)
-		if mediaIssues {
-			sprintln(" - run the following command to fix the media issues found:\n\n" +
+		if mediaIssues || hasInvalidContentIds() {
+			sprintln(" - run the following command to fix the media issues and invalid IDs found:\n\n" +
 				"   mbgen inspect " + commandInspectOptionFix)
 		}
 		if !mediaIssues && !tagIssues && !collectionIssues && len(contentErrs) == 0 && !directiveIssues {
@@ -615,9 +618,11 @@ func handleMdContentDirWatchEvent(dwEvent dirWatchEvent, contentEntityType conte
 		// ==================================================
 		originalMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, originalContentEntityId)
 		newMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
-		if dirExists(newMediaDirPath) {
+		if !dirExists(originalMediaDirPath) {
+			// there was none, or it was renamed along with the file (`inspect --fix`)
+		} else if dirExists(newMediaDirPath) {
 			sprintln(" - [warning] media dir already exists: " + newMediaDirPath + " (files from " + originalMediaDirPath + " are not moved)")
-		} else if dirExists(originalMediaDirPath) {
+		} else {
 			renameFile(originalMediaDirPath, newMediaDirPath)
 			sprintln(" - renamed media dir: " + originalMediaDirPath + " -> " + newMediaDirPath)
 		}
