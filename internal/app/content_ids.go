@@ -80,6 +80,8 @@ func fixInvalidContentIds(config appConfig) {
 				renameFile(mediaDirPath, contentMediaDirPath(ceType, validIdFor(id)))
 			}
 			renameFile(filePath, newFilePath)
+			// `generate` doesn't delete it
+			deleteIfExists(filepath.Join(deployDirName, strings.ToLower(ceType.String()), id+contentFileExtension))
 			renamed = true
 			sprintln(" - renamed: " + filePath + " -> " + newFilePath)
 			for _, path := range updateContentReferences(ceType, id, validIdFor(id), config) {

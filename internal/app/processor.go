@@ -43,11 +43,12 @@ func process(pages []page, posts []post,
 			}
 		}
 	}
-	pageCnt := processPages(pages, collections, &searchIndex, resLoader, handleOutput)
-	postCnt, tagCnt, collCnt, collItemCnt := processPosts(posts, collections, &searchIndex, resLoader, handleOutput)
+	listPages := existingListPages(posts, collections, resLoader.config)
+	pageCnt := processPages(pages, collections, listPages, &searchIndex, resLoader, handleOutput)
+	postCnt, tagCnt, collCnt, collItemCnt := processPosts(posts, collections, listPages, &searchIndex, resLoader, handleOutput)
 	config := resLoader.config
 	if len(config.generateFeeds) > 0 {
-		generateFeeds(posts, config, handleOutput)
+		generateFeeds(posts, listPages, config, handleOutput)
 	}
 	if config.enableSearch {
 		sprintln(" - generating search files ...")
@@ -75,7 +76,7 @@ func process(pages []page, posts []post,
 	}
 }
 
-func processPages(pages []page, collections []collectionData, searchIndex *mapSlice,
+func processPages(pages []page, collections []collectionData, listPages listPageLinks, searchIndex *mapSlice,
 	resLoader resourceLoader, handleOutput processorOutputHandler) int {
 	if pages != nil {
 		sprintln(" - processing pages ...")
@@ -85,8 +86,9 @@ func processPages(pages []page, collections []collectionData, searchIndex *mapSl
 
 		for _, page := range pages {
 			// a page embedding collections via {collection:...} directives is always (re)processed
-			// — its output depends on post data, not just its own file
-			if !page.skipProcessing || len(page.CollectionRefs) > 0 {
+			// — its output depends on post data, not just its own file; the same goes for links to list pages
+			if !page.skipProcessing || len(page.CollectionRefs) > 0 || listPages.isLinkedIn(page.Body) {
+				page.Body = listPages.unlinkMissing(page.Body)
 				if len(page.CollectionRefs) > 0 {
 					page.Body = renderEmbeddedCollections(page.Body, collections, resLoader)
 				}
@@ -118,7 +120,7 @@ func processPages(pages []page, collections []collectionData, searchIndex *mapSl
 	return len(pages)
 }
 
-func processPosts(posts []post, collections []collectionData, searchIndex *mapSlice,
+func processPosts(posts []post, collections []collectionData, listPages listPageLinks, searchIndex *mapSlice,
 	resLoader resourceLoader, handleOutput processorOutputHandler) (int, int, int, int) {
 	tagCnt := 0
 	collCnt := 0
@@ -174,6 +176,10 @@ func processPosts(posts []post, collections []collectionData, searchIndex *mapSl
 
 		for _, post := range posts {
 			pagePostCnt++
+			if listPages.isLinkedIn(post.Body) {
+				post.Body = listPages.unlinkMissing(post.Body)
+				post.skipProcessing = false
+			}
 			pTitle := title
 			if post.Title != "" {
 				pTitle = title + " - " + post.Title
@@ -559,6 +565,7 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 		})
 	pStats.genCnt = generatedCnt
 	removeStaleListPages(currentFiles)
+	removeStaleFeeds(config, currentFiles)
 	sharedMediaDirPath := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	processImgThumbnails(sharedMediaDirPath, config)
@@ -573,6 +580,18 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 func removeStaleListPages(currentFiles map[string]struct{}) {
 	for _, dirName := range []string{deployPostsDirName, deployTagsDirName, deployArchiveDirName, deployCollectionsDirName} {
 		removeStaleListPagesFromDir(filepath.Join(deployDirName, dirName), currentFiles)
+	}
+}
+
+// removeStaleFeeds deletes the feeds that were not generated because there are no posts left.
+// Feeds that are not enabled are left alone, since they may be the user's own files.
+func removeStaleFeeds(config appConfig, currentFiles map[string]struct{}) {
+	for format, fileName := range feedFileNames {
+		path := filepath.Join(deployDirName, fileName)
+		if _, ok := currentFiles[path]; !ok && slices.Contains(config.generateFeeds, format) && fileExists(path) {
+			deleteFile(path)
+			println(" - deleted feed without posts: " + path)
+		}
 	}
 }
 
@@ -639,12 +658,14 @@ func reportContentWarnings(pages []page, posts []post) bool {
 }
 
 // generateFeeds creates RSS, Atom, and/or JSON feeds based on configuration
-func generateFeeds(posts []post, config appConfig, handleOutput processorOutputHandler) {
+func generateFeeds(posts []post, listPages listPageLinks, config appConfig, handleOutput processorOutputHandler) {
 	if len(config.generateFeeds) == 0 || len(posts) == 0 {
 		return
 	}
 
 	sprintln(" - generating feeds ...")
+
+	posts = newestPostsFirst(posts, config)
 
 	feedTitle := config.siteBaseURL
 	if config.siteName != "" {
@@ -685,7 +706,7 @@ func generateFeeds(posts []post, config appConfig, handleOutput processorOutputH
 		itemTitle := buildFeedItemTitle(p)
 
 		// build feed item content excerpt
-		itemContent := buildFeedItemExcerpt(p, config)
+		itemContent := listPages.unlinkMissing(buildFeedItemExcerpt(p, config))
 
 		// construct item URL (deployPostDirName is "post", not "deploy/post")
 		itemURL := fmt.Sprintf("%s/%s/%s%s", config.siteBaseURL, deployPostDirName, p.Id, contentFileExtension)
@@ -733,26 +754,22 @@ func generateFeeds(posts []post, config appConfig, handleOutput processorOutputH
 	// generate requested feed formats
 	for _, format := range config.generateFeeds {
 		var feedContent string
-		var feedFileName string
 		var err error
 
 		switch format {
 		case feedFormatRSS:
 			feedContent, err = feed.ToRss()
-			feedFileName = feedFileNameRSS
 		case feedFormatAtom:
 			feedContent, err = feed.ToAtom()
-			feedFileName = feedFileNameAtom
 		case feedFormatJSON:
 			feedContent, err = feed.ToJSON()
-			feedFileName = feedFileNameJSON
 		}
 
 		if err != nil {
 			exitWithError(fmt.Sprintf("failed to generate %s feed: %s", format, err.Error()))
 		}
 
-		outputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, feedFileName)
+		outputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, feedFileNames[format])
 		if handleOutput != nil {
 			handleOutput(outputFilePath, []byte(feedContent))
 		}

@@ -12,7 +12,7 @@ func img(uri string) media {
 	return media{Type: Image, Uri: uri, thumbs: []thumb{{Uri: uri, Size: 480}, {Uri: uri, Size: 960}}}
 }
 
-// posts are passed newest-first (the order parsePosts returns them in)
+// posts are passed newest-first (the order parsePosts returns them in by default)
 func TestAggregateCollections(t *testing.T) {
 	posts := []post{
 		{
@@ -384,7 +384,7 @@ func TestResolveCollectionMediaViaRelatedPosts(t *testing.T) {
 	writePostMedia(t, "rel-post-2", "b.jpg")
 	writePostMedia(t, "rel-post-1", "a.jpg")
 
-	// newest-first, as parsePosts returns them; only the newest post lists the images
+	// newest-first, as parsePosts returns them by default; only the newest post lists the images
 	posts := []post{
 		{Id: "rel-post-3", Collections: []postCollectionRef{collRef("Books", "Item 1", "a.jpg", "b.jpg", "c.jpg")}},
 		{Id: "rel-post-2", Collections: []postCollectionRef{collRef("Books", "Item 1")}},

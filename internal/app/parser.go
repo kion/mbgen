@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -118,8 +119,11 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 	sprintln(" - parsing posts ...")
 
 	var posts []post
+	postFiles := make(map[string]os.FileInfo, len(markdownPostFiles))
 	for _, postFile := range markdownPostFiles {
 		postEntryFileName := postFile.Name()
+		postId := postEntryFileName[:len(postEntryFileName)-len(filepath.Ext(postEntryFileName))]
+		postFiles[postId] = postFile
 		postEntryModTime := postFile.ModTime()
 		if useCache {
 			ce := getContentEntityFromCache(Post, postEntryFileName, postEntryModTime)
@@ -134,7 +138,6 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 		if !ok {
 			continue
 		}
-		postId := postEntryFileName[:len(postEntryFileName)-len(filepath.Ext(postEntryFileName))]
 		postMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPostDirName, os.PathSeparator, postId)
 		handleThumbnails(postMediaDirPath, config, thumbHandler)
 		post := parsePost(postId, string(content), config, resLoader)
@@ -144,6 +147,8 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 		posts = append(posts, post)
 	}
 
+	sortPosts(posts, postFiles, config)
+
 	resolveCollectionMedia(posts, config)
 
 	return posts
@@ -151,7 +156,8 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 
 func parsePage(pageId string, content string, config appConfig, resLoader resourceLoader) page {
 	page := page{Id: pageId}
-	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Page, pageId, content, config, resLoader)
+	searchText := plainContent(linkDirectiveRegexp.ReplaceAllString(content, ""))
+	content, cdPhReps, warnings, errs := parseContentDirectives(Page, pageId, content, config, resLoader)
 	page.Errors = append(contentIdErrors(pageId), errs...)
 	var buf bytes.Buffer
 	context := parser.NewContext()
@@ -181,7 +187,7 @@ func parsePage(pageId string, content string, config appConfig, resLoader resour
 	}
 	page.SearchData = searchData{
 		TypeId:  "page/" + page.Id,
-		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(rawBodyContent),
+		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(searchText),
 	}
 	return page
 }
@@ -194,12 +200,13 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 	metadataContent := metaDataPlaceholderRegexp.FindString(content)
 	if metadataContent != "" {
 		metadataContent = strings.Replace(metadataContent, "\t", "  ", -1)
-		content = metaDataPlaceholderRegexp.ReplaceAllString(content, metadataContent)
+		content = metaDataPlaceholderRegexp.ReplaceAllLiteralString(content, metadataContent)
 	}
 	// ================================================================================
-	content, rawBodyContent, cdPhReps, warnings, errs := parseContentDirectives(Post, postId, content, config, resLoader)
+	searchText := plainContent(linkDirectiveRegexp.ReplaceAllString(content, ""))
+	post.FeedContent = plainContent(resolveLinkDirectives(content))
+	content, cdPhReps, warnings, errs := parseContentDirectives(Post, postId, content, config, resLoader)
 	post.Errors = append(contentIdErrors(postId), errs...)
-	post.FeedContent = rawBodyContent // store cleaned markdown for feed generation
 	var buf bytes.Buffer
 	context := parser.NewContext()
 	err := markdown.Convert([]byte(content), &buf, parser.WithContext(context))
@@ -258,7 +265,7 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 	}
 	post.SearchData = searchData{
 		TypeId:  "post/" + post.Id,
-		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(rawBodyContent) + " " + strings.ToLower(strings.Join(post.Tags[:], " ")),
+		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(searchText) + " " + strings.ToLower(strings.Join(post.Tags[:], " ")),
 	}
 	return post
 }
@@ -397,12 +404,24 @@ func handleThumbnails(mediaDirPath string, config appConfig, thumbHandler imageT
 	}
 }
 
-func parseContentDirectives(ceType contentEntityType, ceId string, content string, config appConfig, resLoader resourceLoader) (string, string, map[string]string, []string, []string) {
-	rawBodyContent := metaDataPlaceholderRegexp.ReplaceAllString(content, "")
-	rawBodyContent = contentDirectivePlaceholderRegexp.ReplaceAllString(rawBodyContent, "")
-	rawBodyContent = whitespacePlaceholderRegexp.ReplaceAllString(rawBodyContent, " ")
-	rawBodyContent = strings.TrimSpace(rawBodyContent)
+// plainContent returns the Markdown for feeds and search: without the metadata and media,
+// but with all the text around and inside of the directives.
+func plainContent(content string) string {
+	content = metaDataPlaceholderRegexp.ReplaceAllString(content, "")
+	for _, directive := range []*regexp.Regexp{
+		includeContentFilePlaceholderRegexp, mediaPlaceholderRegexp, embedMediaPlaceholderRegexp, collectionDirectiveRegexp,
+	} {
+		content = directive.ReplaceAllString(content, " ")
+	}
+	// inner directives first, e.g. `{with-media}...{/}` in a `{col}...{/}`
+	for wrapPlaceholderRegexp.MatchString(content) {
+		content = wrapPlaceholderRegexp.ReplaceAllString(content, " $4 ")
+	}
+	content = colsPlaceholderRegexp.ReplaceAllString(content, " $3 ")
+	return strings.TrimSpace(whitespacePlaceholderRegexp.ReplaceAllString(content, " "))
+}
 
+func parseContentDirectives(ceType contentEntityType, ceId string, content string, config appConfig, resLoader resourceLoader) (string, map[string]string, []string, []string) {
 	phReps := make(map[string]string)
 	var expListMedia []string
 	var warnings []string
@@ -425,7 +444,7 @@ func parseContentDirectives(ceType contentEntityType, ceId string, content strin
 		phReps[cb.ph] = rendered
 	}
 
-	return content, rawBodyContent, phReps, warnings, errs
+	return content, phReps, warnings, errs
 }
 
 // resolveDirectiveMedia parses a media/with-media directive argument into rendered media items,
@@ -459,7 +478,7 @@ func parseDirectiveProps(propStr string, directive string, errs *[]string) map[s
 	return props
 }
 
-func processInnerDirectives(content string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string, errs *[]string) string {
+func resolveLinkDirectives(content string) string {
 	tagAutoLinkPlaceholders := tagAutoLinkPlaceholderRegexp.FindAllStringSubmatch(content, -1)
 	if tagAutoLinkPlaceholders != nil {
 		for _, talp := range tagAutoLinkPlaceholders {
@@ -509,6 +528,11 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 			content = strings.Replace(content, placeholder, link, 1)
 		}
 	}
+	return content
+}
+
+func processInnerDirectives(content string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader, phReps map[string]string, expListMedia *[]string, warnings *[]string, errs *[]string) string {
+	content = resolveLinkDirectives(content)
 	// collection directives are handled before the generic wrap pipeline
 	// so a stray `{/}` further down the content can never swallow one as a wrap directive;
 	// they resolve to deterministic placeholders substituted at process time

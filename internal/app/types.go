@@ -69,6 +69,8 @@ type appConfig struct {
 	feedPostViewOnWebsiteLinkText string
 	enableSearch                  bool
 	pageSize                      int
+	sortPostsBy                   string
+	sortPostsOrder                string
 	resizeOrigImages              bool
 	maxImgSize                    int
 	useThumbs                     bool
@@ -359,17 +361,17 @@ func (p page) EntityId() string {
 
 // collectionItemData is the aggregated view of a single collection item across all posts referencing it
 type collectionItemData struct {
-	Title   string  // display title (first-seen, i.e. from the newest referencing post)
+	Title   string  // display title (first-seen, i.e. from the first referencing post)
 	URI     string  // normalized URI segment within the collection
 	PostCnt int     // number of distinct posts referencing this item
-	Media   []media // all item images across posts, deduped by URI, newest-post-first
+	Media   []media // all item images across posts, deduped by URI, in the order of the posts
 }
 
 // collectionData is the aggregated view of a collection across all posts referencing its items
 type collectionData struct {
-	Title   string               // display title (first-seen, i.e. from the newest referencing post)
+	Title   string               // display title (first-seen, i.e. from the first referencing post)
 	URI     string               // normalized URI segment under the collections dir
-	Items   []collectionItemData // ordered by first appearance (items referenced by newer posts first)
+	Items   []collectionItemData // ordered by first appearance
 	PostCnt int                  // number of distinct posts referencing any item of this collection
 }
 
@@ -597,4 +599,5 @@ type deployOptions struct {
 	source      string
 	destination string
 	exclude     []string
+	deleteOnly  bool
 }

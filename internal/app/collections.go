@@ -15,7 +15,7 @@ import (
 // for references that don't resolve to an existing image file.
 // It runs once all posts are parsed (see parsePosts), because a reference is looked up
 // (in this order) in the post's own media dir, the shared media dir, and then in the media dirs
-// of the other posts referencing the same collection item (in slice order, i.e. newest-first; the first match wins)
+// of the other posts referencing the same collection item (in the configured order; the first match wins)
 // — so a post can list images that live in related posts' media dirs
 // without moving them to the shared dir; written order is preserved.
 // Resolved media carry the owning post's URI (or the shared one),
@@ -30,7 +30,7 @@ func resolveCollectionMedia(posts []post, config appConfig) {
 	}
 	sharedDir := filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
 
-	// "<coll-uri>/<item-uri>" -> ids of the posts referencing the item (newest-first, distinct)
+	// "<coll-uri>/<item-uri>" -> ids of the posts referencing the item (in the configured order, distinct)
 	itemPosts := map[string][]string{}
 	for _, p := range posts {
 		for _, ref := range p.Collections {
@@ -85,11 +85,11 @@ func resolveCollectionMedia(posts []post, config appConfig) {
 }
 
 // aggregateCollections builds the aggregated collections model from parsed post frontmatter.
-// Posts are expected newest-first (the order parsePosts returns them in),
-// which makes first-seen titles and media win: display titles come from the newest referencing post,
-// and item media (deduped by URI) is ordered newest-post-first.
+// Posts are expected in the configured order (the one parsePosts returns them in),
+// which makes first-seen titles and media win: display titles come from the first referencing post,
+// and item media (deduped by URI) is ordered by post.
 // Collections are sorted by title; items within each collection are ordered by first appearance
-// (i.e. items referenced by newer posts come first).
+// (i.e. items referenced by posts higher up in the list come first).
 func aggregateCollections(posts []post) []collectionData {
 	type itemAgg struct {
 		title     string

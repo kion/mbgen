@@ -1594,3 +1594,49 @@ func TestParsingSkipsFileThatDisappears(t *testing.T) {
 		t.Errorf("expected 1 post, got %d", len(posts))
 	}
 }
+
+func TestTextAroundDirectivesInFeedAndSearch(t *testing.T) {
+	config := newTestSite(t, nil)
+	resLoader := getResourceLoader(config)
+	for body, expected := range map[string][2]string{
+		"See [one]({%post:b%}) and also [Two]({% page: c %}) for more.": {
+			"See [one](/post/b.html) and also [Two](/page/c.html) for more.",
+			"see [one]() and also [two]() for more.",
+		},
+		"[Some Tag]({%tag%}), [x]({%tag:Other Tag%}), [y]({%search:a b%})": {
+			"[Some Tag](/tags/some-tag/), [x](/tags/other-tag/), [y](/search.html?q=a%20b)",
+			"[some tag](), [x](), [y]()",
+		},
+		"a {media:1|1: caption} b {media} c":             {"a b c", "a b c"},
+		"{with-media(p=1):1} Text {/} end":               {"Text end", "text end"},
+		"{cols(3:1)}{col(a=l)}Left{/}{col}Right{/}{//}":  {"Left Right", "left right"},
+		"{embed:youtu.be/x} t {collection: Some Name} u": {"t u", "t u"},
+		"x {{# file.html #}} y {{# file.html #}} z":      {"x y z", "x y z"},
+		"`{\"a\": {\"b\": 1}}` and `{{ .Title }}` stay, as on the page": {
+			"`{\"a\": {\"b\": 1}}` and `{{ .Title }}` stay, as on the page",
+			"`{\"a\": {\"b\": 1}}` and `{{ .title }}` stay, as on the page",
+		},
+	} {
+		p := parsePost("a", "---\ndate: 2026-01-01\n---\n\n"+body, config, resLoader)
+		if p.FeedContent != expected[0] {
+			t.Errorf("%q in the feed:\nexpected %q\ngot      %q", body, expected[0], p.FeedContent)
+		}
+		if search := strings.TrimSpace(p.SearchData.Content); search != expected[1] {
+			t.Errorf("%q in the search:\nexpected %q\ngot      %q", body, expected[1], search)
+		}
+	}
+}
+
+func TestDollarSignsInMetadata(t *testing.T) {
+	config := newTestSite(t, nil)
+	p := parsePost("a", "---\ndate: 2026-01-01\ntitle: Costs $5 and ${x} or $name today\ntags:\n\t- US$1\n---\n\nPay $5 or ${x}", config, getResourceLoader(config))
+	if expected := "Costs $5 and ${x} or $name today"; p.Title != expected {
+		t.Errorf("expected title %q, got %q", expected, p.Title)
+	}
+	if !slices.Equal(p.Tags, []string{"US$1"}) {
+		t.Errorf("unexpected tags: %q", p.Tags)
+	}
+	if !strings.Contains(p.Body, "Pay $5 or ${x}") {
+		t.Errorf("unexpected body: %s", p.Body)
+	}
+}

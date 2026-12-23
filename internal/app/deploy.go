@@ -11,7 +11,8 @@ import (
 // buildDeployOptions returns the ordered rsync deploy stages: one stage per content dir
 // (ordered so that content that is linked to uploads before the content that links to it,
 // avoiding broken links mid-deploy), followed by a catch-all stage for everything else
-// that excludes the dirs already handled by the dedicated stages
+// that excludes the dirs already handled by the dedicated stages.
+// Deleting comes last, so that no page is online without the images and pages it refers to.
 func buildDeployOptions(source string, destination string, destPathSeparator rune) []deployOptions {
 	stageDirNames := []string{
 		mediaDirName,
@@ -22,18 +23,18 @@ func buildDeployOptions(source string, destination string, destPathSeparator run
 		deployCollectionsDirName,
 		deployArchiveDirName,
 	}
-	deployOpts := make([]deployOptions, 0, len(stageDirNames)+1)
+	deployOpts := make([]deployOptions, 0, len(stageDirNames)+2)
 	for _, dirName := range stageDirNames {
 		deployOpts = append(deployOpts, deployOptions{
 			source:      fmt.Sprintf("%s%c%s%c", source, os.PathSeparator, dirName, os.PathSeparator),
 			destination: fmt.Sprintf("%s%c%s", destination, destPathSeparator, dirName),
 		})
 	}
-	return append(deployOpts, deployOptions{
-		source:      fmt.Sprintf("%s%c", source, os.PathSeparator),
-		destination: destination,
-		exclude:     stageDirNames,
-	})
+	source = fmt.Sprintf("%s%c", source, os.PathSeparator)
+	return append(deployOpts,
+		deployOptions{source: source, destination: destination, exclude: stageDirNames},
+		deployOptions{source: source, destination: destination, deleteOnly: true},
+	)
 }
 
 func rsyncDeploy(destination string) {
@@ -58,41 +59,53 @@ func rsyncDeploy(destination string) {
 
 		deployOpts := buildDeployOptions(source, destination, destPathSeparator)
 
-		for i := 0; i < len(deployOpts); i++ {
-			dOpts := deployOpts[i]
-			if dirExists(dOpts.source) {
-				fmt.Printf("\n - deploy: %s -> %s\n", dOpts.source, dOpts.destination)
-				args := []string{
-					"--archive",
-					"--compress",
-					"--delete",
-					"--no-t",
-					"--no-o",
-					"--no-g",
-					"--no-p",
-					"--progress",
-					"--verbose",
-				}
-				if len(dOpts.exclude) > 0 {
-					for _, exclude := range dOpts.exclude {
-						args = append(args, fmt.Sprintf("--exclude=%s", exclude))
-					}
-				}
-				args = append(args, dOpts.source)
-				args = append(args, dOpts.destination)
-				cmd := exec.Command("rsync", args...)
-				output, err := cmd.Output()
-				check(err)
-				outputLines := strings.Split(string(output), "\n")
-				for _, line := range outputLines {
-					line = strings.TrimSpace(line)
-					if strings.HasPrefix(line, "sent") ||
-						strings.HasPrefix(line, "total") {
-						fmt.Println(" - " + line)
-					}
-				}
-				fmt.Printf(" - deploy: %s -> %s [complete]\n", dOpts.source, dOpts.destination)
+		for _, dOpts := range deployOpts {
+			runDeployStage(dOpts)
+		}
+	}
+}
+
+func runDeployStage(dOpts deployOptions) {
+	if dirExists(dOpts.source) {
+		action := "deploy"
+		if dOpts.deleteOnly {
+			action = "delete what no longer exists"
+		}
+		fmt.Printf("\n - %s: %s -> %s\n", action, dOpts.source, dOpts.destination)
+		args := []string{
+			"--archive",
+			"--compress",
+			"--no-t",
+			"--no-o",
+			"--no-g",
+			"--no-p",
+			"--progress",
+			"--verbose",
+		}
+		if dOpts.deleteOnly {
+			// without the last two, all files would be compared a second time, as their times aren't synced
+			args = append(args, "--delete", "--existing", "--ignore-existing")
+		} else {
+			// otherwise a dir that was replaced by a file makes rsync fail
+			args = append(args, "--force")
+		}
+		for _, exclude := range dOpts.exclude {
+			// the leading slash limits it to the top level
+			args = append(args, "--exclude=/"+exclude)
+		}
+		args = append(args, dOpts.source)
+		args = append(args, dOpts.destination)
+		cmd := exec.Command("rsync", args...)
+		output, err := cmd.Output()
+		check(err)
+		outputLines := strings.Split(string(output), "\n")
+		for _, line := range outputLines {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "sent") ||
+				strings.HasPrefix(line, "total") {
+				fmt.Println(" - " + line)
 			}
 		}
+		fmt.Printf(" - %s: %s -> %s [complete]\n", action, dOpts.source, dOpts.destination)
 	}
 }

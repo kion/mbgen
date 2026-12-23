@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -20,6 +21,8 @@ func defaultConfig() appConfig {
 		generateCollectionIndex:       defaultGenerateCollectionIndex,
 		enableSearch:                  defaultEnableSearch,
 		pageSize:                      defaultPageSize,
+		sortPostsBy:                   defaultSortPostsBy,
+		sortPostsOrder:                defaultSortPostsOrder,
 		resizeOrigImages:              defaultResizeOrigImages,
 		maxImgSize:                    defaultMaxImgSize,
 		useThumbs:                     defaultUseThumbs,
@@ -140,6 +143,9 @@ func readConfig() appConfig {
 			config.pageSize = ps
 		}
 	}
+
+	config.sortPostsBy = readConfigChoice(cm, "sortPostsBy", defaultSortPostsBy, sortByDateTime)
+	config.sortPostsOrder = readConfigChoice(cm, "sortPostsOrder", defaultSortPostsOrder, sortOrderAsc)
 
 	resizeOrigImages := cm["resizeOrigImages"]
 	if resizeOrigImages != "" {
@@ -280,6 +286,18 @@ func readConfig() appConfig {
 	return config
 }
 
+func readConfigChoice(cm map[string]string, option string, defaultValue string, otherValue string) string {
+	value := strings.ToLower(cm[option])
+	if value == "" || value == defaultValue || value == otherValue {
+		return cmp.Or(value, defaultValue)
+	}
+	println(
+		" - invalid config `"+option+"` value: "+cm[option],
+		" - will use the default value instead",
+	)
+	return defaultValue
+}
+
 func writeConfig(config appConfig) {
 	yml := ""
 
@@ -408,6 +426,18 @@ func writeConfig(config appConfig) {
 	} else {
 		yml += "pageSize: " + strconv.Itoa(config.pageSize)
 	}
+
+	yml += "\n"
+	if config.sortPostsBy == defaultSortPostsBy {
+		yml += "#"
+	}
+	yml += "sortPostsBy: " + config.sortPostsBy
+
+	yml += "\n"
+	if config.sortPostsOrder == defaultSortPostsOrder {
+		yml += "#"
+	}
+	yml += "sortPostsOrder: " + config.sortPostsOrder
 
 	yml += "\n"
 	var resizeOrigImages bool
@@ -569,6 +599,7 @@ func printConfig(config appConfig) {
 	println(" - enable search: " + enableSearch)
 
 	println(fmt.Sprintf(" - page size: %d", config.pageSize))
+	println(fmt.Sprintf(" - sort posts by: %s (%s)", config.sortPostsBy, config.sortPostsOrder))
 
 	var resizeOrigImages string
 	if config.resizeOrigImages {

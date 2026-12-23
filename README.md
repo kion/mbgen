@@ -126,6 +126,8 @@ Ideally, the sub-dirs and files inside the `deploy` dir should be uploaded in th
 * `archive` dir - all the generated archive index & month-scoped post files
 * everything else inside the `deploy` dir, excluding the directories listed above
 
+Anything that no longer exists in the `deploy` dir should only be deleted from the server after that.
+
 This way you can avoid broken links/refs on the site during the upload process.
 
 However, if you have `rsync` installed and available in your `PATH`,
@@ -139,10 +141,17 @@ which would make sure to use the appropriate upload order (as outlined above):
 $ mbgen deploy
 ```
 
-The `rsync` tool itself is always invoked with the following options:
+The `rsync` tool itself is invoked with the following options to upload the files:
 
 ```
---archive --compress --delete --no-t --no-o --no-g --no-p --progress --verbose
+--archive --compress --no-t --no-o --no-g --no-p --progress --verbose --force
+```
+
+and then with the following options to delete everything that no longer exists in the `deploy` dir from the server,
+which makes it an exact copy of the `deploy` dir:
+
+```
+--archive --compress --no-t --no-o --no-g --no-p --progress --verbose --delete --existing --ignore-existing
 ```
 
 _(it would upload only the files changed since the last deployment, which is what this tool is designed for! ;))_
@@ -240,22 +249,25 @@ $ mbgen help [command]
     * item images are resolved the same way as all other post media —
       the post media dir (`deploy/media/post/<post-id>/`) is checked first,
       with a fallback to the shared media dir (`deploy/media/shared/`)
-      — and then, additionally, in the media dirs of the other posts referencing the same item (most recent post first),
+      — and then, additionally, in the media dirs of the other posts referencing the same item
+      (in the order of the posts, see below),
       so a post can list images that belong to related posts without moving them to the shared media dir;
       file extensions are optional (e.g. `game2-cover` resolves `game2-cover.*`)
     * an item does not have to be associated with an image in every referencing post (or at all) —
       all the images for a given item are aggregated across all the posts referencing it
-      (deduplicated, ordered from the most recent post to the oldest,
+      (deduplicated, in the order of the posts, which is defined by
+      the `sortPostsBy` and `sortPostsOrder` config options,
       with the image order within a single post preserved as written),
       and up to 3 of them are rendered within a single composite image container
       on the corresponding collection page (items without any image get a placeholder container);
-      to control the image order explicitly, list all the item images in the most recent referencing post
+      to control the image order explicitly, list all the item images
+      in the referencing post that comes first in that order
     * collection and item titles are rendered as-is, while the corresponding page URIs
       are automatically normalized the same way as tag URIs
     * the `generate` command then generates:
       * a collection page for each referenced collection (a shelf-style item grid,
         with each item linking to the corresponding item page;
-        items are ordered by first appearance, i.e. items referenced by newer posts come first),
+        items are ordered by first appearance, i.e. in the same order as the posts referencing them),
         available under `/collections/<collection-uri>/`
       * a paginated list of the referencing posts for each collection item
         (structured the same way as tag pages), available under `/collections/<collection-uri>/<item-uri>/`
@@ -336,6 +348,9 @@ $ mbgen help [command]
       * `[Sample Page]({%page:sample-page%})` — would render a link with title `Sample Page` to the page defined in the `pages/sample-project.md`
       * `[Sample Post 1]({%post:sample-post-1%})` — would render a link with title `Sample Post 1` to the post defined in the `posts/sample-post-1.md`
     * `#<tag>` — renders a hashtag link to the corresponding tag page
+      * links to a tag / collection page are only rendered if there is a post with that tag / collection
+        (i.e. listed in its YAML metadata), otherwise the link text is rendered as plain text,
+        since there is no such page; this goes for every way to write such a link in a page / post
       * a `#` inside a link or code is left as is; to keep any other one from becoming a hashtag link, write it as `\#`
       * if you need to render custom / multi-word link text, use one of the following alternatives:
         * `{%tag%}` (used as a Markdown link URL) — renders a URI to the tag page, auto-deriving the tag from the link text, e.g.:
@@ -527,6 +542,22 @@ or can even be completely omitted from the config):
 * [optional] `pageSize` - controls the maximum number of posts
   on any page that renders a list of posts
   - if not specified, the default value of `10` is used
+* [optional] `sortPostsBy` - defines what the posts are sorted by
+  - `filename` - by the name of the content (`.md`) file (this is the default)
+  - `datetime` - by the `date` and `time` from the YAML metadata of the post
+    - a post without a `time` is treated as if it was posted at the very beginning of that day
+    - the creation time of the content file is used for a post without a `date`
+      (or the time of its last change, if the file system doesn't store the creation time);
+      _note: the creation time changes when a file is copied, e.g. to another computer or by `git clone`,
+      and some editors create a new file on every save_
+    - posts with exactly the same date and time are sorted by file name
+* [optional] `sortPostsOrder` - defines the order in which the posts are sorted
+  - `desc` - descending, i.e. from the newest post to the oldest one when sorted by `datetime` (this is the default)
+  - `asc` - ascending
+  - applies to all the lists of posts, including the tag, archive, and collection item pages, as well as the search results,
+    and to the items and their images on the collection pages
+  - does not apply to the feeds, which always use the descending order:
+    since they only contain a limited number of posts (see `feedPostCnt`), new posts would never show up otherwise
 * [optional] `resizeOrigImages` - the original image resizing is disabled by default,
   unless this setting is set to `yes`
   - `generate` command resizes the original images

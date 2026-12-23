@@ -62,6 +62,8 @@ func TestInspectFixRenamesFilesWithInvalidIds(t *testing.T) {
 		"include/x/menu.html":                 `<a href="/post/my.idea.html">a</a><a href='/page/start..page.html'>b</a>`,
 		"deploy/media/post/my.idea/1.mp4":     "fake",
 		"deploy/media/page/start..page/2.mp4": "fake",
+		"deploy/post/my.idea.html":            "old page",
+		"deploy/page/start..page.html":        "old page",
 	})
 	config.siteBaseURL = "https://example.com"
 	config.homePage = "start..page"
@@ -75,7 +77,8 @@ func TestInspectFixRenamesFilesWithInvalidIds(t *testing.T) {
 	}, true)
 	requireFiles(t, []string{
 		"posts/my.idea.md", "posts/my new idea.md", "pages/start..page.md",
-		"deploy/media/post/my.idea", "deploy/media/page/start..page",
+		"deploy/media/post/my.idea/1.mp4", "deploy/media/page/start..page/2.mp4",
+		"deploy/post/my.idea.html", "deploy/page/start..page.html",
 	}, false)
 	for path, expected := range map[string]string{
 		"config.yml":       "siteName: a.b # my.idea\nhomePage: \"start_page\" # the first page\ntheme: x\n",

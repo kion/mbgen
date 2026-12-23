@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.0.8"
+	appVersion                                  = "2.0.9"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -61,6 +61,12 @@ const (
 	defaultGenerateCollectionIndex              = true
 	defaultEnableSearch                         = true
 	defaultPageSize                             = 10
+	sortByFileName                              = "filename"
+	sortByDateTime                              = "datetime"
+	sortOrderDesc                               = "desc"
+	sortOrderAsc                                = "asc"
+	defaultSortPostsBy                          = sortByFileName
+	defaultSortPostsOrder                       = sortOrderDesc
 	defaultResizeOrigImages                     = false
 	defaultMaxImgSize                           = 1920
 	minAllowedMaxImgSize                        = 1080
@@ -124,13 +130,18 @@ const (
 )
 
 var (
+	feedFileNames = /* const */ map[string]string{
+		feedFormatRSS:  feedFileNameRSS,
+		feedFormatAtom: feedFileNameAtom,
+		feedFormatJSON: feedFileNameJSON,
+	}
 	defaultThumbSizes                    = /* const */ []int{480, 960}
 	thumbImgFileNameRegexp               = /* const */ regexp.MustCompile(`_(\d+)` + thumbImgFileSuffix)
 	imageFileExtensions                  = /* const */ []string{".jpg", ".jpeg", ".png", ".gif"}
 	thumbImageFileExtensions             = /* const */ []string{".jpg", ".jpeg", ".png"}
 	videoFileExtensions                  = /* const */ []string{".mp4", ".mkv", ".mov"}
 	metaDataPlaceholderRegexp            = /* const */ regexp.MustCompile(`(?s)^---.*?---`)
-	contentDirectivePlaceholderRegexp    = /* const */ regexp.MustCompile(`{.*}`)
+	linkDirectiveRegexp                  = /* const */ regexp.MustCompile(`{%\s*(?:page|post|tag|search)\b[^{}]*%}`)
 	whitespacePlaceholderRegexp          = /* const */ regexp.MustCompile(`\s+`)
 	includeTemplateFilePlaceholderRegexp = /* const */ regexp.MustCompile(`{{@\s*([\w-_]+\.html)\s*@}}`)
 	listPageFileNameRegexp               = /* const */ regexp.MustCompile(`^(index|\d+)\.html$`)
@@ -164,6 +175,7 @@ var (
 	brTagRegexp                      = /* const */ regexp.MustCompile(`<br\s*/?>`)
 	hashTagRegex                     = /* const */ regexp.MustCompile(`^#[\p{L}\d][\p{L}\d_-]*`)
 	numericEntityRegexp              = /* const */ regexp.MustCompile(`^#(\d+|[xX][\da-fA-F]+);`)
+	linkRegexp                       = /* const */ regexp.MustCompile(`(?s)<a href="([^"]*)"[^>]*>(.*?)</a>`)
 	relativeURLHrefRegexp            = /* const */ regexp.MustCompile(`href="(/[^"]*)"`)
 	// unparsedDirectiveRegexp matches a single leftover `{...}` directive (no nested braces or
 	// newlines) in rendered HTML — used to warn about typo'd/unknown content directives
