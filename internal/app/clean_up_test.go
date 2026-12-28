@@ -75,7 +75,7 @@ func TestContentFileWithLongId(t *testing.T) {
 
 func TestLeftoverMediaDoesNotHoldUpTheServedSite(t *testing.T) {
 	config := newTestSite(t, map[string]string{"posts/a.md": cleanUpTestPost, "deploy/media/post/gone/1.mp4": ""})
-	reportExistingContentErrors(config, getResourceLoader(config))
+	initServedSite(config, getResourceLoader(config))
 	requireErrorsContaining(t, currentContentErrors())
 
 	requireErrorsContaining(t, regenerate(config, getResourceLoader(config)))
@@ -189,4 +189,11 @@ func TestGeneratingWithoutMediaDir(t *testing.T) {
 	if _, err := os.Stat("deploy/media/post"); err == nil {
 		t.Error("the dir must not be created")
 	}
+}
+
+func TestLeftoverMediaOfDraftsDoesNotPreventGenerating(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": cleanUpTestPost, "drafts/media/post/gone/1.mp4": ""})
+	requireErrorsContaining(t, generateSite(config))
+	requireFiles(t, []string{"deploy/post/a.html", "drafts/media/post/gone/1.mp4"}, true)
+	requireErrorsContaining(t, leftoverMediaErrors())
 }

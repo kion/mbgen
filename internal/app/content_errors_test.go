@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +90,37 @@ func TestContentErrorsAllowsDatelessPostsOutsideOfFeeds(t *testing.T) {
 	requireErrorsContaining(t, contentErrors(nil, posts, config), "missing date")
 }
 
+// Drafts are in no feed, so they neither need a date, nor do they take the place of a published post.
+func TestMissingDateNextToDrafts(t *testing.T) {
+	for undated, isMistake := range map[string]bool{
+		"draft-1": false, "draft-2": false, "draft-3": false,
+		"newest": true, "other": false, "oldest": true,
+	} {
+		for _, order := range []string{sortOrderDesc, sortOrderAsc} {
+			var posts []post
+			for _, id := range []string{"draft-1", "newest", "draft-2", "other", "oldest", "draft-3"} {
+				p := post{Id: id, Date: civil.Date{Year: 2026, Month: 1, Day: 1}, draft: strings.HasPrefix(id, "draft-")}
+				if id == undated {
+					p.Date = civil.Date{}
+				}
+				posts = append(posts, p)
+			}
+			if order == sortOrderAsc {
+				slices.Reverse(posts)
+			}
+			config := defaultConfig()
+			config.generateFeeds = []string{feedFormatRSS}
+			config.feedPostCnt = 1
+			config.sortPostsOrder = order
+			var expected []string
+			if isMistake {
+				expected = []string{undated + ".md: " + errPostDateMissing}
+			}
+			requireErrorsContaining(t, formatFileErrors(fileErrors(nil, posts, config)), expected...)
+		}
+	}
+}
+
 func TestExistingContentErrorsAreShownWhenServerStarts(t *testing.T) {
 	config := newTestSite(t, map[string]string{
 		"posts/bad.md":  "---\ndate: 2026-13-45\n---\n\nBad",
@@ -96,12 +128,11 @@ func TestExistingContentErrorsAreShownWhenServerStarts(t *testing.T) {
 	})
 	resLoader := getResourceLoader(config)
 
-	reportExistingContentErrors(config, resLoader)
+	initServedSite(config, resLoader)
 
 	requireErrorsContaining(t, currentContentErrors(), filepath.Join("posts", "bad.md")+": invalid date")
-	if dirExists(deployDirName) {
-		t.Error("nothing must be written when the server starts")
-	}
+	requireFiles(t, []string{"deploy/post/good.html"}, true)
+	requireFiles(t, []string{"deploy/post/bad.html"}, false)
 
 	writeTestFile(t, "posts/bad.md", "---\ndate: 2026-01-02\n---\n\nFixed")
 	requireErrorsContaining(t, regenerate(config, resLoader))

@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,12 @@ func TestLinksToMissingContent(t *testing.T) {
 		"written out":        {"[x](/post/gone.html) [y](/page/gone.html \"title\")", []string{`page "gone"`, `post "gone"`}},
 		"part and query":     {"[x](/post/gone.html#part) [y](/page/gone.html?a=b)", []string{`page "gone"`, `post "gone"`}},
 		"full address":       {"[x](https://example.com/post/gone.html)", []string{`post "gone"`}},
+		"http":               {"[x](http://example.com/post/gone.html#part)", []string{`post "gone"`}},
+		"without protocol":   {"[x](//example.com/post/gone.html)", []string{`post "gone"`}},
+		"domain in capitals": {"[x](https://Example.COM/post/gone.html)", []string{`post "gone"`}},
+		"relative":           {"[x](../post/gone.html) [y](./../page/gone.html#part)", []string{`page "gone"`, `post "gone"`}},
+		"next to this one":   {"[x](gone.html) [y](./gone-2.html?a=b)", []string{`post "gone"`, `post "gone-2"`}},
+		"from the home page": {"[x](post/gone.html) [y](./page/gone.html)", []string{`page "gone"`, `post "gone"`}},
 		"formatted text":     {"[**x** and _y_](/post/gone.html)", []string{`post "gone"`}},
 		"image as link":      {"[![x](/res/x.png)]({%post:gone%})", []string{`post "gone"`}},
 		"inside a directive": {"{with-media:1}[x]({%post:gone%}){/}", []string{`post "gone"`}},
@@ -26,9 +33,11 @@ func TestLinksToMissingContent(t *testing.T) {
 		"post is not a page": {"[x]({%page:b%})", []string{`page "b"`}},
 
 		"existing":            {"[x]({%post:b%}) [y](/post/b.html#part) [z]({%page:p%}) [w](https://example.com/page/p.html)", nil},
-		"itself":              {"[x]({%post:a%})", nil},
-		"another site":        {"[x](https://example.org/post/gone.html) [y](//example.org/post/gone.html)", nil},
-		"other addresses":     {"[x](/posts/2.html) [y](/tags/gone/) [w](/res/post/gone.html) [v](/)", nil},
+		"existing, relative":  {"[x](../post/b.html) [y](b.html#part) [z](../page/p.html) [w](page/p.html) [v](http://example.com/post/b.html)", nil},
+		"itself":              {"[x]({%post:a%}) [y](a.html) [z](#part) [w](?a=b)", nil},
+		"another site":        {"[x](https://example.org/post/gone.html) [y](//example.org/post/gone.html) [z](http://example.community/post/gone.html)", nil},
+		"another protocol":    {"[x](ftp://example.com/post/gone.html) [y](mailto:post/gone.html)", nil},
+		"other addresses":     {"[x](/posts/2.html) [y](/tags/gone/) [w](/res/post/gone.html) [v](/) [u](../res/gone.html) [t](gone.pdf) [s](post/more/gone.html)", nil},
 		"in code":             {"`[x]({%post:gone%})`\n\n```\n[x](/post/gone.html)\n```", nil},
 		"address, not a link": {"{%post:gone%}", nil},
 	} {
@@ -49,8 +58,8 @@ func TestLinksToMissingContent(t *testing.T) {
 }
 
 func TestPagesLinkingToMissingContent(t *testing.T) {
-	config := newTestSite(t, map[string]string{"pages/p.md": "[x]({%post:gone%}) [y]({%page:p%})"})
-	requireErrorsContaining(t, generateSite(config), `pages/p.md: links to post "gone", which doesn't exist`)
+	config := newTestSite(t, map[string]string{"pages/p.md": "[x]({%post:gone%}) [y]({%page:p%})", "pages/q.md": "[x](p.html) [y](gone.html)"})
+	requireErrorsContaining(t, generateSite(config), `pages/p.md: links to post "gone", which doesn't exist`, `pages/q.md: links to page "gone", which doesn't exist`)
 }
 
 func TestLinksToContentThatIsDeletedAndRestored(t *testing.T) {
@@ -110,6 +119,9 @@ func TestLinksToHomePage(t *testing.T) {
 		"written out":     {"[x](/page/about.html)", `<a href="/">x</a>`},
 		"part":            {"[x]({%page:about%}#part)", `<a href="/#part">x</a>`},
 		"full address":    {"[x](https://example.com/page/about.html)", `<a href="https://example.com/">x</a>`},
+		"http":            {"[x](http://example.com/page/about.html#part)", `<a href="http://example.com/#part">x</a>`},
+		"relative":        {"[x](../page/about.html)", `<a href="/">x</a>`},
+		"relative part":   {"[x](./page/about.html?a=b#part)", `<a href="/?a=b#part">x</a>`},
 		"title":           {"[x]({%page:about%} \"see /page/about.html\")", `<a href="/" title="see /page/about.html">x</a>`},
 		"other page":      {"[x]({%page:about-us%})", `<a href="/page/about-us.html">x</a>`},
 		"post, same ID":   {"[x]({%post:about%})", `<a href="/post/about.html">x</a>`},
@@ -184,18 +196,6 @@ func TestMenuLinksToHomePage(t *testing.T) {
 	if content := readTestFile(t, "deploy/post/a.html"); !strings.Contains(content, `<nav><a href="/">x</a> <a href="/post/a.html">y</a></nav>`) {
 		t.Errorf("unexpected menu in %q", content)
 	}
-}
-
-func TestAdminDeleteOfHomePageIsRefusedWhileOthersLinkToIt(t *testing.T) {
-	config := newTestSite(t, map[string]string{
-		"posts/a.md":     "---\ndate: 2026-01-01\n---\n\n[x]({%page:about%})",
-		"pages/about.md": "Text",
-	})
-	config.homePage = "about"
-	requireErrorsContaining(t, generateSite(config))
-	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=page&id=about", ""),
-		http.StatusConflict, `[{"title":"posts/a.md","url":"/post/a.html"}]`)
-	requireFiles(t, []string{"pages/about.md"}, true)
 }
 
 func TestAdminDeleteNamesTheHomePageThatLinksToIt(t *testing.T) {
@@ -298,5 +298,163 @@ func TestImagesOfCollectionItems(t *testing.T) {
 			config.useThumbs = false
 			requireErrorsContaining(t, generateSite(config), expected...)
 		})
+	}
+}
+
+func TestLinksToDraftsAreErrors(t *testing.T) {
+	draftLinkError := `posts/a.md: links to post "d", which is a draft`
+	for link, expected := range map[string][]string{
+		"[x]({%post:d%})":                             {draftLinkError},
+		"[x](/post/d.html)":                           {draftLinkError},
+		"[x](/post/d.html#part)":                      {draftLinkError},
+		"[x](https://example.com/post/d.html)":        {draftLinkError},
+		"[x](http://example.com/post/d.html)":         {draftLinkError},
+		"[x](../post/d.html)":                         {draftLinkError},
+		"[x](d.html#part)":                            {draftLinkError},
+		"![x](http://example.com/media/post/d/1.jpg)": {`posts/a.md: uses "/media/post/d/1.jpg", which belongs to post "d"`},
+		"{col}[x]({%post:d%}){/}":                     {draftLinkError},
+		"![x](/media/post/d/1.jpg)":                   {`posts/a.md: uses "/media/post/d/1.jpg", which belongs to post "d"`},
+		"`{%post:d%}`":                                nil,
+		"/post/d.html":                                nil,
+		"[x](/post/d-2.html)":                         nil,
+		"[x](https://example.org/post/d.html)":        nil,
+		"[x]({%page:d%})":                             {`posts/a.md: links to page "d", which doesn't exist`},
+		"[x]({%post:gone%}), [x]({%post:d%})":         {draftLinkError, `posts/a.md: links to post "gone", which doesn't exist`},
+		"[x](/post/d.html), [y](/post/d.html#d2)":     {draftLinkError},
+	} {
+		t.Run(link, func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				"posts/a.md":                "Text " + link,
+				"posts/d-2.md":              "Published",
+				"drafts/posts/d.md":         "Draft",
+				"drafts/media/post/d/1.jpg": "",
+			})
+			config.siteBaseURL = "https://example.com"
+			requireErrorsContaining(t, generateSite(config), expected...)
+		})
+	}
+}
+
+func TestLinksToDraftsInIncludes(t *testing.T) {
+	for _, link := range []string{
+		`<a href="{%page:p%}">`, `<a href="{% page: p %}">`, `<a href="/page/p.html">`, `<a href="/page/p.html#part">`,
+		`<a href="https://example.com/page/p.html">`, `<a href="http://example.com/page/p.html">`, `<a href="//Example.com/page/p.html">`,
+		`<a href="../page/p.html">`, `<a href='page/p.html'>`, `<img src="../media/page/p/1.jpg">`, `<img src="/media/page/p/1.jpg">`, `<!-- x --><a href="/page/p.html"><!-- y -->`,
+	} {
+		for path, isError := range map[string]bool{
+			"include/header.html":                    true,
+			"include/pretty-dark/header.html":        true,
+			"include/page-head--other.html":          true,
+			"include/page-head--p.html":              false,
+			"include/pretty-dark/page-head--p.html":  false,
+			"include/page-head--draft.html":          false,
+			"include/page-head--gone.html":           false,
+			"include/another-theme/header.html":      false,
+			"include/header.txt":                     false,
+			"include/pretty-dark/backup/header.html": false,
+		} {
+			t.Run(path+" "+link, func(t *testing.T) {
+				config := newTestSite(t, map[string]string{
+					"pages/other.md":        "Published",
+					"drafts/pages/p.md":     "Draft",
+					"drafts/pages/draft.md": "Draft",
+					path:                    link,
+				})
+				config.siteBaseURL = "https://example.com"
+				var expected []string
+				if isError {
+					expected = []string{path + `: links to page "p", which is a draft`}
+				}
+				requireErrorsContaining(t, generateSite(config), expected...)
+				requireErrorsContaining(t, regenerate(config, getResourceLoader(config)), expected...)
+				requireFiles(t, []string{"deploy/page/other.html"}, !isError)
+			})
+		}
+	}
+}
+
+func TestOtherLinksInIncludes(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"pages/other.md":    "Published",
+		"drafts/pages/p.md": "Draft",
+		"include/header.html": `<a href="/page/missing.html"><a href="/page/other.html"><a href="/page/p-2.html"><a href="/post/p.html">` +
+			`<a href="https://example.org/page/p.html"> <a href="/more/page/p.html"> <a href="../more/page/p.html"> <a href="my-page/p.html"> page/p`,
+	})
+	requireErrorsContaining(t, generateSite(config))
+}
+
+func TestCommentedOutLinks(t *testing.T) {
+	const comment = "<!-- <a href=\"/page/p.html\">P</a>\n<img src=\"/media/page/p/1.jpg\"> <a href=\"/post/gone.html\">G</a> <a href=\"/tags/gone/\">T</a> -->"
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": datePrefix + "Text\n\n" + comment + "\n\nText", "pages/other.md": "Published", "drafts/pages/p.md": "Draft", "include/header.html": comment,
+	})
+	output := captureOutput(t, func() { requireErrorsContaining(t, generateSite(config)) })
+	if strings.Contains(output, "links to pages that don't exist") {
+		t.Errorf("must not be a warning either:\n%s", output)
+	}
+	requireErrorsContaining(t, regenerate(config, getResourceLoader(config)))
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-publish?type=page&id=p&newId=new", ""), http.StatusOK, "")
+	for _, path := range []string{"posts/a.md", "include/header.html"} {
+		if text := readTestFile(t, path); !strings.Contains(text, `<a href="/page/new.html">`) {
+			t.Errorf("the ID is updated in comments as well, got:\n%s", text)
+		}
+	}
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-unpublish?type=page&id=new", ""), http.StatusNoContent, "")
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-delete?type=page&id=new", ""), http.StatusNoContent, "")
+}
+
+// Emacs creates such a link while a file has changes that aren't saved yet.
+func TestIncludesThatCannotBeRead(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": datePrefix + "Text", "drafts/posts/d.md": datePrefix + "Text", "include/header.html": "header",
+	})
+	if err := os.Symlink("user@host.1234", "include/.#header.html"); err != nil {
+		t.Skip(err)
+	}
+	requireErrorsContaining(t, generateSite(config))
+	initServedSite(config, getResourceLoader(config))
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-publish?type=post&id=d&newId=e", ""), http.StatusOK, "")
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-unpublish?type=post&id=e", ""), http.StatusNoContent, "")
+	writeTestFile(t, "include/header.html", `<a href="/post/e.html">`)
+	requireErrorsContaining(t, generateSite(config), `post "e"`)
+}
+
+func TestLinksToHomePageNextToThisOne(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"pages/about.md": "Text", "pages/other.md": "[x](about.html#part)", "posts/about.md": datePrefix + "Text", "posts/a.md": datePrefix + "[x](about.html)",
+	})
+	config.homePage = "about"
+	requireErrorsContaining(t, generateSite(config))
+	for path, expected := range map[string]string{
+		"deploy/page/other.html": `<a href="/#part">x</a>`, "deploy/post/a.html": `<a href="about.html">x</a>`,
+	} {
+		if content := readTestFile(t, path); !strings.Contains(content, expected) {
+			t.Errorf("%s: expected %s in:\n%s", path, expected, content)
+		}
+	}
+}
+
+func TestSitePath(t *testing.T) {
+	for href, expected := range map[string]string{
+		"https://example.com/blog/post/a.html?b=c#d": "/post/a.html",
+		"http://EXAMPLE.com/blog/post/a.html":        "/post/a.html",
+		"//example.com/blog/post/a%20b.html":         "/post/a b.html",
+		"https://example.com/blogs/post/a.html":      "",
+		"https://example.com/post/a.html":            "",
+		"https://example.com/blog":                   "",
+		"https://example.com:8080/blog/post/a.html":  "",
+		"https://example.org/blog/post/a.html":       "",
+		"ftp://example.com/blog/post/a.html":         "",
+		"mailto:a@example.com":                       "",
+		"/post/a.html":                               "/post/a.html",
+		"../post/a.html#b":                           "../post/a.html",
+		"#a":                                         "",
+	} {
+		if path := sitePath(href, "https://example.com/blog/"); path != expected {
+			t.Errorf("%s: expected %q, got %q", href, expected, path)
+		}
+	}
+	if path := sitePath("https://example.com/post/a.html", ""); path != "" {
+		t.Errorf("the address of the site isn't known, got %q", path)
 	}
 }

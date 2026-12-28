@@ -33,17 +33,19 @@ func addContentEntityToCache(fileName string, modTime time.Time, ce contentEntit
 	}
 }
 
-func getContentEntityFromCache(ceType contentEntityType, fileName string, modTime time.Time) contentEntity {
+// getContentEntityFromCache has to know if it's a draft, since moving a file changes neither its name nor its time:
+// a draft that was just published would count as unchanged, and its page would never be written.
+func getContentEntityFromCache(ceType contentEntityType, fileName string, draft bool, modTime time.Time) contentEntity {
 	switch ceType {
 	case Page:
 		if data, ok := pageCacheData[contentIdOf(fileName)]; ok {
-			if data.modTime == modTime {
+			if data.modTime == modTime && data.page.draft == draft {
 				return data.page
 			}
 		}
 	case Post:
 		if data, ok := postCacheData[contentIdOf(fileName)]; ok {
-			if data.modTime == modTime {
+			if data.modTime == modTime && data.post.draft == draft {
 				return data.post
 			}
 		}

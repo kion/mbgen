@@ -10,6 +10,30 @@ import (
 	"text/template"
 )
 
+// collectionItemData is the aggregated view of a single collection item across all posts referencing it
+type collectionItemData struct {
+	Title   string  // display title (first-seen, i.e. from the first referencing post)
+	URI     string  // normalized URI segment within the collection
+	PostCnt int     // number of distinct posts referencing this item
+	Media   []media // all item images across posts, deduped by URI, in the order of the posts
+}
+
+// collectionData is the aggregated view of a collection across all posts referencing its items
+type collectionData struct {
+	Title   string               // display title (first-seen, i.e. from the first referencing post)
+	URI     string               // normalized URI segment under the collections dir
+	Items   []collectionItemData // ordered by first appearance
+	PostCnt int                  // number of distinct posts referencing any item of this collection
+}
+
+// metaCollection is a meta collection definition: a named grouping declared by a page
+// (via the `meta-collection` frontmatter key) that embeds collections via `{collection:...}` directives;
+// posts reference it via the `meta-collections` frontmatter key, and their footers link back to the defining page
+type metaCollection struct {
+	Title  string
+	PageId string
+}
+
 // resolveCollectionMedia resolves the collection item image references (postCollectionRef.MediaRefs)
 // of all the posts into postCollectionRef.Media, appending warnings to the corresponding posts
 // for references that don't resolve to an existing image file.
@@ -26,13 +50,17 @@ func resolveCollectionMedia(posts []post, config appConfig) {
 		return normalizeURIString(ref.Collection) + "/" + normalizeURIString(ref.Item)
 	}
 	postMediaDir := func(postId string) string {
-		return filepath.Join(deployDirName, mediaDirName, deployPostDirName, postId)
+		return usedMediaDirPath(contentRef{Post, postId})
 	}
-	sharedDir := filepath.Join(deployDirName, mediaDirName, sharedMediaDirName)
+	sharedDir := sharedMediaPath()
 
 	// "<coll-uri>/<item-uri>" -> ids of the posts referencing the item (in the configured order, distinct)
 	itemPosts := map[string][]string{}
 	for _, p := range posts {
+		if p.draft {
+			// its images are not on the live site
+			continue
+		}
 		for _, ref := range p.Collections {
 			key := itemKey(ref)
 			if !slices.Contains(itemPosts[key], p.Id) {
@@ -160,14 +188,6 @@ func aggregateCollections(posts []post) []collectionData {
 	return collections
 }
 
-// metaCollection is a meta collection definition: a named grouping declared by a page
-// (via the `meta-collection` frontmatter key) that embeds collections via `{collection:...}` directives;
-// posts reference it via the `meta-collections` frontmatter key, and their footers link back to the defining page
-type metaCollection struct {
-	Title  string
-	PageId string
-}
-
 // buildMetaCollections returns a map of normalized URI -> meta collection definition;
 // on duplicates, the first defining page (in slice order) wins
 // — duplicates are fatal generate errors anyway (see validateCollectionUsage)
@@ -284,8 +304,12 @@ func renderEmbeddedCollections(body string, collections []collectionData, resLoa
 // for collection URIs (first) and "<collection-uri>/<item-uri>" item URIs (second)
 // that appear with more than one distinct title across the given posts.
 func inspectCollectionTitleDuplicates(posts []post) (map[string][]string, map[string][]string) {
-	collTitles := map[string]map[string]struct{}{}
-	itemTitles := map[string]map[string]struct{}{}
+	collTitles, itemTitles := collectionTitles(posts)
+	return collTitles.duplicates(), itemTitles.duplicates()
+}
+
+func collectionTitles(posts []post) (collTitles titlesByURI, itemTitles titlesByURI) {
+	collTitles, itemTitles = titlesByURI{}, titlesByURI{}
 	for _, p := range posts {
 		for _, ref := range p.Collections {
 			collUri := normalizeURIString(ref.Collection)
@@ -293,33 +317,11 @@ func inspectCollectionTitleDuplicates(posts []post) (map[string][]string, map[st
 			if collUri == "" || itemUri == "" {
 				continue
 			}
-			if collTitles[collUri] == nil {
-				collTitles[collUri] = map[string]struct{}{}
-			}
-			collTitles[collUri][ref.Collection] = struct{}{}
-			itemKey := collUri + "/" + itemUri
-			if itemTitles[itemKey] == nil {
-				itemTitles[itemKey] = map[string]struct{}{}
-			}
-			itemTitles[itemKey][ref.Item] = struct{}{}
+			collTitles.add(collUri, ref.Collection)
+			itemTitles.add(collUri+"/"+itemUri, ref.Item)
 		}
 	}
-	toDupes := func(byUri map[string]map[string]struct{}) map[string][]string {
-		out := map[string][]string{}
-		for uri, titles := range byUri {
-			if len(titles) < 2 {
-				continue
-			}
-			list := make([]string, 0, len(titles))
-			for t := range titles {
-				list = append(list, t)
-			}
-			sort.Strings(list)
-			out[uri] = list
-		}
-		return out
-	}
-	return toDupes(collTitles), toDupes(itemTitles)
+	return collTitles, itemTitles
 }
 
 // processCollections generates the per-collection shelf pages, the optional top-level collection index,
@@ -327,13 +329,13 @@ func inspectCollectionTitleDuplicates(posts []post) (map[string][]string, map[st
 // collPostCnt/collContent are keyed by "<collection-uri>/<item-uri>".
 // Returns the number of collections and the total number of collection items.
 func processCollections(collections []collectionData, collPostCnt map[string]int, collContent map[string][]string,
-	pagerTemplate *template.Template, resLoader resourceLoader, handleOutput processorOutputHandler) (int, int) {
+	pagerTemplate *template.Template, resLoader resourceLoader, options renderOptions, handleOutput processorOutputHandler) (int, int) {
 	if len(collections) == 0 {
 		return 0, 0
 	}
 	config := resLoader.config
 	itemCnt := 0
-	sprintln(" - generating collection pages ...")
+	options.printProgress(" - generating collection pages ...")
 	collectionTemplate := compileCollectionTemplate(resLoader)
 	for _, coll := range collections {
 		itemCnt += len(coll.Items)
@@ -347,7 +349,7 @@ func processCollections(collections []collectionData, collPostCnt map[string]int
 		}
 	}
 	if config.generateCollectionIndex {
-		sprintln(" - generating collection index ...")
+		options.printProgress(" - generating collection index ...")
 		collectionIndexTemplate := compileCollectionIndexTemplate(resLoader)
 		var collIndexContentBuffer bytes.Buffer
 		err := collectionIndexTemplate.Execute(&collIndexContentBuffer,

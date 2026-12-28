@@ -6,40 +6,57 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
 
-type contentRef struct {
-	ceType contentEntityType
-	id     string
+// linkingContent is shown as a link, so that the user gets to the place that needs a change.
+type linkingContent struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
 }
 
 // linkedContent looks at the rendered links, where `{%post:x%}` and `/post/x.html` are the same,
 // and examples in code blocks aren't links.
-func linkedContent(body string, config appConfig) []contentRef {
+func linkedContent(source contentRef, body string, config appConfig) []contentRef {
 	var refs []contentRef
 	for _, link := range linkRegexp.FindAllStringSubmatch(body, -1) {
-		m := contentPathRegexp.FindStringSubmatch(sitePath(link[1], config.siteBaseURL))
-		if m == nil {
-			continue
-		}
-		if ref := (contentRef{contentEntityTypeFromString(m[1]), m[2]}); !slices.Contains(refs, ref) {
+		if ref, ok := linkTarget(source, link[1], config); ok && !slices.Contains(refs, ref) {
 			refs = append(refs, ref)
 		}
 	}
 	return refs
 }
 
+// linkTarget also tries relative addresses from the root, since posts are shown on the home page as well.
+func linkTarget(source contentRef, href string, config appConfig) (target contentRef, ok bool) {
+	address := sitePath(href, config.siteBaseURL)
+	for _, dir := range []string{path.Dir(contentLink(source, config)), "/"} {
+		fullPath := address
+		if !path.IsAbs(address) {
+			fullPath = path.Join(dir, address)
+		}
+		if m := contentPathRegexp.FindStringSubmatch(fullPath); m != nil {
+			return contentRef{contentEntityTypeFromString(m[1]), m[2]}, true
+		}
+	}
+	return contentRef{}, false
+}
+
 // brokenLinkErrors doesn't look for the files in `deploy/`:
 // these may be missing because they are generated later, or be left over from deleted content.
-func brokenLinkErrors(body string, pages []page, posts []post, config appConfig) []string {
+func brokenLinkErrors(source contentRef, body string, pages []page, posts []post, config appConfig) []string {
 	var errs []string
-	for _, ref := range linkedContent(body, config) {
+	for _, ref := range linkedContent(source, body, config) {
 		exists := slices.ContainsFunc(pages, func(p page) bool { return ref == contentRef{Page, p.Id} }) ||
 			slices.ContainsFunc(posts, func(p post) bool { return ref == contentRef{Post, p.Id} })
 		if !exists {
-			errs = append(errs, fmt.Sprintf("links to %s %q, which doesn't exist", strings.ToLower(ref.ceType.String()), ref.id))
+			reason := "doesn't exist"
+			if isDraft(ref) {
+				reason = "is a draft"
+			}
+			errs = append(errs, "links to "+ref.String()+", which "+reason)
 		}
 	}
 	return errs
@@ -96,29 +113,63 @@ func collectionMediaPaths(self contentRef, imageRef string) []string {
 	return paths
 }
 
-// linkingContent is shown as a link, so that the user gets to the place that needs a change.
-type linkingContent struct {
-	Title string `json:"title"`
-	URL   string `json:"url"`
+func withoutComments(html string) string {
+	return htmlCommentRegexp.ReplaceAllString(html, "")
 }
 
-func contentLinkingTo(target contentRef, config appConfig, resLoader resourceLoader) []linkingContent {
+// includeFilesLinkingTo looks at the text of the files, since most of these are no complete HTML.
+func includeFilesLinkingTo(ref contentRef, includeFiles []string, config appConfig) []string {
+	regexps := contentReferenceRegexps(ref.ceType, ref.id, config.siteBaseURL)
+	var paths []string
+	for _, path := range includeFiles {
+		content := withoutComments(string(readIncludeFile(path)))
+		if slices.ContainsFunc(regexps, func(re *regexp.Regexp) bool { return re.MatchString(content) }) {
+			paths = append(paths, filepath.ToSlash(path))
+		}
+	}
+	return paths
+}
+
+// publicIncludeFiles leaves out the ones that no published page uses.
+func publicIncludeFiles(config appConfig, publishing ...contentRef) []string {
+	isPublishedPage := contentFileCheck(Page, false)
+	var paths []string
+	for _, dir := range includeDirs(config) {
+		for _, entry := range readDirIfExists(dir) {
+			pageId, isPageHead := strings.CutPrefix(contentIdOf(entry.Name()), pageHeadIncludePrefix)
+			isUsed := !isPageHead || isPublishedPage(pageId) || slices.Contains(publishing, contentRef{Page, pageId})
+			if !entry.IsDir() && filepath.Ext(entry.Name()) == templateFileExtension && isUsed {
+				paths = append(paths, filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+	return paths
+}
+
+func contentLinkingTo(target contentRef, config appConfig, resLoader resourceLoader, withDrafts bool) []linkingContent {
 	var linking []linkingContent
-	add := func(source contentRef, title string, body string) {
-		if source == target || !slices.Contains(linkedContent(body, config), target) {
+	add := func(source contentRef, draft bool, title string, body string) {
+		if source == target || !slices.Contains(linkedContent(source, body, config), target) {
 			return
 		}
 		if title == "" {
-			title = filepath.Join(markdownDirName(source.ceType), source.id+markdownFileExtension)
+			title = filepath.ToSlash(markdownFilePath(source, draft))
 		}
 		linking = append(linking, linkingContent{Title: title, URL: contentLink(source, config)})
 	}
 	// not from the cache: what is added to it counts as generated
-	for _, p := range parsePages(config, resLoader, nil, false) {
-		add(contentRef{Page, p.Id}, p.Title, p.Body)
+	pages := parsePages(config, resLoader, nil, false)
+	posts := parsePosts(config, resLoader, nil, false)
+	if withDrafts {
+		draftPosts, _ := parseDraftPosts(config, resLoader, nil, false)
+		pages = append(pages, parseDraftPages(config, resLoader, nil, false)...)
+		posts = append(posts, draftPosts...)
 	}
-	for _, p := range parsePosts(config, resLoader, nil, false) {
-		add(contentRef{Post, p.Id}, p.Title, p.Body)
+	for _, p := range pages {
+		add(contentRef{Page, p.Id}, p.draft, p.Title, p.Body)
+	}
+	for _, p := range posts {
+		add(contentRef{Post, p.Id}, p.draft, p.Title, p.Body)
 	}
 	return linking
 }
@@ -136,24 +187,42 @@ func contentPath(ref contentRef) string {
 
 // linkToHomePage is only for the output:
 // the parsed body has to keep the ID, to tell which content links to the home page.
-func linkToHomePage(body string, config appConfig) string {
+func linkToHomePage(source contentRef, body string, config appConfig) string {
 	if config.homePage == "" {
 		return body
 	}
-	homePagePath := contentPath(contentRef{Page, config.homePage})
+	homePage := contentRef{Page, config.homePage}
 	return linkRegexp.ReplaceAllStringFunc(body, func(link string) string {
-		if sitePath(linkRegexp.FindStringSubmatch(link)[1], config.siteBaseURL) != homePagePath {
+		href := linkRegexp.FindStringSubmatch(link)[1]
+		if target, ok := linkTarget(source, href, config); !ok || target != homePage {
 			return link
 		}
-		return strings.Replace(link, homePagePath, "/", 1)
+		homeHref := strings.Replace(href, contentPath(homePage), "/", 1)
+		if !path.IsAbs(sitePath(href, config.siteBaseURL)) {
+			homeHref = "/" + strings.TrimLeftFunc(href, func(r rune) bool { return r != '?' && r != '#' })
+		}
+		return strings.Replace(link, href, homeHref, 1)
 	})
 }
 
 // sitePath returns the path of an address on this site, or an empty string if it leads elsewhere.
+// The path of a relative address is relative as well.
 func sitePath(href string, siteBaseURL string) string {
-	u, err := url.Parse(strings.TrimPrefix(html.UnescapeString(href), strings.TrimRight(siteBaseURL, "/")))
-	if err != nil || u.Host != "" {
+	address, err := url.Parse(html.UnescapeString(href))
+	if err != nil || address.Host == "" && address.Scheme != "" {
 		return ""
 	}
-	return u.Path
+	if address.Host == "" {
+		return address.Path
+	}
+	// the same site is often available with both `http` and `https`
+	base, err := url.Parse(siteBaseURL)
+	if err != nil || !strings.EqualFold(address.Host, base.Host) || !slices.Contains([]string{"", "http", "https"}, address.Scheme) {
+		return ""
+	}
+	sitePath, ok := strings.CutPrefix(address.Path, strings.TrimRight(base.Path, "/"))
+	if !ok || !path.IsAbs(sitePath) {
+		return ""
+	}
+	return sitePath
 }

@@ -1,13 +1,12 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"image/png"
-	"regexp"
+	"maps"
+	"slices"
 	"strings"
-	"time"
 
 	"cloud.google.com/go/civil"
 )
@@ -34,7 +33,7 @@ func pngCompressionLevelFromString(level string) pngCompressionLevel {
 	case strings.ToLower(BestCompression.String()):
 		return BestCompression
 	case strings.ToLower(DefaultCompression.String()):
-		return BestCompression
+		return DefaultCompression
 	}
 	return ""
 }
@@ -92,51 +91,12 @@ type appCommandDescriptor struct {
 	reqConfig   bool
 	reqArgCnt   int
 	optArgCnt   int
+	// for commands that do different things depending on the config
+	printConfig bool
+	quiet       bool // see the variable with that name
 }
 
 type appCommand func(config appConfig, commandArgs ...string)
-
-type templateIncludeType int
-
-const (
-	UndefinedTemplateIncludeType templateIncludeType = iota
-	Template
-	Content
-)
-
-func (t templateIncludeType) String() string {
-	switch t {
-	case Template:
-		return "Template"
-	case Content:
-		return "Content"
-	}
-	panic("Undefined Template Include Type")
-}
-
-type templateIncludeLevel int
-
-const (
-	UndefinedTemplateIncludeLevel templateIncludeLevel = iota
-	Global
-	Theme
-)
-
-func (t templateIncludeLevel) String() string {
-	switch t {
-	case Global:
-		return "global"
-	case Theme:
-		return "theme"
-	}
-	panic("Unknown Template Include Level")
-}
-
-type templateInclude struct {
-	includeType templateIncludeType
-	placeholder string
-	fileName    string
-}
 
 type contentEntityType int
 
@@ -178,105 +138,21 @@ func contentEntityTypeFromString(typeName string) contentEntityType {
 	return UndefinedContentEntityType
 }
 
+type contentRef struct {
+	ceType contentEntityType
+	id     string
+}
+
+func (ref contentRef) String() string {
+	return fmt.Sprintf("%s %q", strings.ToLower(ref.ceType.String()), ref.id)
+}
+
 type templateContent struct {
 	EntityType contentEntityType
 	Title      string
 	FileName   string
 	Content    any
 	Config     map[string]any
-}
-
-type contentDirectiveData struct {
-	Text                string
-	Media               []media
-	EmbeddedMedia       *embeddedMedia
-	Props               map[string]string
-	Columns             []colData
-	GridTemplateColumns string
-}
-
-type colsBlock struct {
-	ph       string
-	weights  string
-	inner    string
-	original string
-}
-
-type colData struct {
-	Body  string
-	Align string
-}
-
-func (c contentDirectiveData) Images() []media {
-	return c.filterMediaByType(Image)
-}
-
-func (c contentDirectiveData) Videos() []media {
-	return c.filterMediaByType(Video)
-}
-
-func (c contentDirectiveData) filterMediaByType(mType mediaType) []media {
-	var mList []media
-	for _, m := range c.Media {
-		if m.Type == mType {
-			mList = append(mList, m)
-		}
-	}
-	return mList
-}
-
-type pagerData struct {
-	CurrPageNum   int
-	TotalPageCnt  int
-	PageUriPrefix string
-	IndexPageUri  string
-}
-
-type embeddedMediaType int
-
-const (
-	UndefinedEmbeddedMediaType embeddedMediaType = iota
-	YouTube
-	Vimeo
-)
-
-var embeddedMediaTypes = /* const */ []embeddedMediaType{YouTube, Vimeo}
-
-var embeddedMediaTypeRegexp = /* const */ map[embeddedMediaType]*regexp.Regexp{
-	YouTube: regexp.MustCompile(`(?i)(youtu\.be/|youtube\.com/watch\?v=)([\w_-]+)`),
-	Vimeo:   regexp.MustCompile(`(?i)vimeo\.com/([\w_-]+)`),
-}
-
-func (c embeddedMediaType) String() string {
-	switch c {
-	case YouTube:
-		return "youtube"
-	case Vimeo:
-		return "vimeo"
-	}
-	panic("Undefined Embedded Media Type")
-}
-
-func (c embeddedMediaType) getCode(url string) string {
-	var codeGroup int
-	switch c {
-	case YouTube:
-		codeGroup = 2
-	case Vimeo:
-		codeGroup = 1
-	default:
-		panic("Undefined Embedded Media Type")
-	}
-	emm := embeddedMediaTypeRegexp[c].FindStringSubmatch(url)
-	if emm != nil {
-		return emm[codeGroup]
-	}
-	return ""
-}
-
-type embeddedMedia struct {
-	MediaType embeddedMediaType
-	Code      string
 }
 
 type mediaType int
@@ -349,6 +225,7 @@ type page struct {
 	Warnings       []string // content-directive warnings (malformed captions, unparsed directives)
 	Errors         []string // content mistakes that prevent the site from being generated
 	skipProcessing bool
+	draft          bool
 }
 
 func (p page) ContentEntityType() contentEntityType {
@@ -359,20 +236,8 @@ func (p page) EntityId() string {
 	return p.Id
 }
 
-// collectionItemData is the aggregated view of a single collection item across all posts referencing it
-type collectionItemData struct {
-	Title   string  // display title (first-seen, i.e. from the first referencing post)
-	URI     string  // normalized URI segment within the collection
-	PostCnt int     // number of distinct posts referencing this item
-	Media   []media // all item images across posts, deduped by URI, in the order of the posts
-}
-
-// collectionData is the aggregated view of a collection across all posts referencing its items
-type collectionData struct {
-	Title   string               // display title (first-seen, i.e. from the first referencing post)
-	URI     string               // normalized URI segment under the collections dir
-	Items   []collectionItemData // ordered by first appearance
-	PostCnt int                  // number of distinct posts referencing any item of this collection
+func (p page) sourcePath() string {
+	return markdownFilePath(contentRef{Page, p.Id}, p.draft)
 }
 
 // postCollectionRef is a single collection item reference declared in post frontmatter;
@@ -418,6 +283,7 @@ type post struct {
 	Warnings        []string // content-directive warnings (malformed captions, unparsed directives)
 	Errors          []string // content mistakes that prevent the site from being generated
 	skipProcessing  bool
+	draft           bool
 	// kept for feeds, because the file may have a newer version than the one that is shown
 	rawContent string
 	// site-wide "<collection-uri>/<item-uri>" -> distinct referencing post count,
@@ -433,6 +299,10 @@ func (p post) ContentEntityType() contentEntityType {
 
 func (p post) EntityId() string {
 	return p.Id
+}
+
+func (p post) sourcePath() string {
+	return markdownFilePath(contentRef{Post, p.Id}, p.draft)
 }
 
 // CollectionGroups groups the post's collection refs by collection for footer back-link rendering,
@@ -500,47 +370,9 @@ func (p post) FmtTime() string {
 	return ""
 }
 
-type archiveIndexData struct {
-	YearData []archiveYearData
-}
-
-type archiveYearData struct {
-	Year      int
-	MonthData []archiveMonthData
-}
-
-type archiveMonthData struct {
-	Month   time.Month
-	PostCnt int
-}
-
 type tuple2[T1, T2 any] struct {
 	V1 T1
 	V2 T2
-}
-
-type mapItem struct {
-	Key, Value interface{}
-}
-
-type mapSlice []mapItem
-
-func (ms mapSlice) MarshalJSON() ([]byte, error) {
-	buf := &bytes.Buffer{}
-	buf.Write([]byte{'{'})
-	for i, mi := range ms {
-		b, err := json.Marshal(&mi.Value)
-		if err != nil {
-			return nil, err
-		}
-		buf.WriteString(fmt.Sprintf("%q:", fmt.Sprintf("%v", mi.Key)))
-		buf.Write(b)
-		if i < len(ms)-1 {
-			buf.Write([]byte{','})
-		}
-	}
-	buf.Write([]byte{'}'})
-	return buf.Bytes(), nil
 }
 
 type resourceLoader struct {
@@ -549,11 +381,23 @@ type resourceLoader struct {
 	loadInclude  func(includeFileName string, level templateIncludeLevel) ([]byte, error)
 }
 
-type tagData struct {
-	Title string
-	URI   string
-	Count int
-	Ratio float64
+type titlesByURI map[string]map[string]struct{}
+
+func (t titlesByURI) add(uri string, title string) {
+	if t[uri] == nil {
+		t[uri] = map[string]struct{}{}
+	}
+	t[uri][title] = struct{}{}
+}
+
+func (t titlesByURI) duplicates() map[string][]string {
+	dupes := map[string][]string{}
+	for uri, titles := range t {
+		if len(titles) > 1 {
+			dupes[uri] = slices.Sorted(maps.Keys(titles))
+		}
+	}
+	return dupes
 }
 
 type stats struct {
@@ -563,6 +407,7 @@ type stats struct {
 	collCnt     int
 	collItemCnt int
 	genCnt      int
+	drafts      []contentRef
 }
 
 type watchReloadData struct {
@@ -573,8 +418,6 @@ type watchReloadData struct {
 	// so it takes a full reload to show them
 	Reload bool `json:"reload,omitempty"`
 }
-
-type processorOutputHandler func(outputFilePath string, data []byte) bool
 
 type imageThumbnailHandler func(mediaDirPath string, config appConfig)
 
@@ -591,13 +434,7 @@ type dirWatchEvent struct {
 	filePath         string
 	originalFilePath *string
 	op               dirWatchOp
+	isDir            bool
 }
 
 type dirWatchHandler func(dwEvent dirWatchEvent)
-
-type deployOptions struct {
-	source      string
-	destination string
-	exclude     []string
-	deleteOnly  bool
-}

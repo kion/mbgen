@@ -23,6 +23,7 @@ func Run() {
 			if cmd == command {
 				commandFn = cmdFn
 				commandDescr = cmdDescr
+				quiet = cmdDescr.quiet
 				minArgCnt := 2 + cmdDescr.reqArgCnt
 				maxArgCnt := minArgCnt + cmdDescr.optArgCnt
 				if argsLen < minArgCnt || argsLen > maxArgCnt {
@@ -44,9 +45,14 @@ func Run() {
 		var config appConfig
 		if commandDescr.reqConfig {
 			config = readConfig()
-			printConfig(config)
+			if commandDescr.printConfig {
+				printConfig(config)
+			}
 		}
 		initializeAndRunCommand(commandFn, commandDescr, config, commandArgs)
+	} else if quiet {
+		// sprintln would print nothing
+		exitWithError(err + "\n\n" + usageHelp)
 	} else {
 		if err != "" {
 			sprintln(err)

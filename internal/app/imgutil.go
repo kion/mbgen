@@ -20,6 +20,35 @@ type thumbnail struct {
 	size  int
 }
 
+// isOutdated relies on thumbnails having the modification time of their image.
+// Checking whether the image is newer is not enough: copying a file often keeps its original time.
+func (thumb thumbnail) isOutdated() bool {
+	imageInfo, imageErr := os.Stat(thumb.image)
+	thumbInfo, thumbErr := os.Stat(thumb.path)
+	return imageErr != nil || thumbErr != nil || !imageInfo.ModTime().Equal(thumbInfo.ModTime())
+}
+
+// replaceWithImage is for an image that needs no thumbnail (anymore), or can't be read:
+// pages may still refer to the thumbnail, which must not show the previous image.
+func (thumb thumbnail) replaceWithImage(modTime time.Time) {
+	data, err := os.ReadFile(thumb.image)
+	if err == nil {
+		err = os.WriteFile(thumb.path, data, 0644)
+	}
+	if err != nil {
+		sprintln(" - error replacing an outdated thumbnail: "+thumb.path, err)
+		return
+	}
+	thumb.setModTime(modTime)
+	sprintln(" - replaced an outdated thumbnail with the image itself: " + thumb.path)
+}
+
+func (thumb thumbnail) setModTime(modTime time.Time) {
+	if err := os.Chtimes(thumb.path, modTime, modTime); err != nil {
+		sprintln(" - error setting the modification time of a thumbnail: "+thumb.path, err)
+	}
+}
+
 // imageOfThumbnail is empty for files that only have a similar name: these belong to the user.
 func imageOfThumbnail(fileName string) string {
 	if m := thumbImgFileNameRegexp.FindStringSubmatch(fileName); m != nil {
@@ -67,14 +96,6 @@ func deleteThumbnails(mediaDirPath string, unneeded func(thumb thumbnail) bool) 
 
 func deleteThumbnailsWithoutImage(mediaDirPath string) bool {
 	return deleteThumbnails(mediaDirPath, func(thumb thumbnail) bool { return !fileExists(thumb.image) })
-}
-
-// isOutdated relies on thumbnails having the modification time of their image.
-// Checking whether the image is newer is not enough: copying a file often keeps its original time.
-func (thumb thumbnail) isOutdated() bool {
-	imageInfo, imageErr := os.Stat(thumb.image)
-	thumbInfo, thumbErr := os.Stat(thumb.path)
-	return imageErr != nil || thumbErr != nil || !imageInfo.ModTime().Equal(thumbInfo.ModTime())
 }
 
 // processImgThumbnails never deletes a thumbnail while its image exists, since pages may refer to it:
@@ -164,34 +185,16 @@ func processImgThumbnails(mediaDirPath string, config appConfig) {
 	}
 }
 
-// replaceWithImage is for an image that needs no thumbnail (anymore), or can't be read:
-// pages may still refer to the thumbnail, which must not show the previous image.
-func (thumb thumbnail) replaceWithImage(modTime time.Time) {
-	data, err := os.ReadFile(thumb.image)
-	if err == nil {
-		err = os.WriteFile(thumb.path, data, 0644)
-	}
-	if err != nil {
-		sprintln(" - error replacing an outdated thumbnail: "+thumb.path, err)
-		return
-	}
-	thumb.setModTime(modTime)
-	sprintln(" - replaced an outdated thumbnail with the image itself: " + thumb.path)
-}
-
-func (thumb thumbnail) setModTime(modTime time.Time) {
-	if err := os.Chtimes(thumb.path, modTime, modTime); err != nil {
-		sprintln(" - error setting the modification time of a thumbnail: "+thumb.path, err)
-	}
-}
-
 // deleteUnusedThumbnails has to be called after the pages were updated: until then, they refer to these files.
-func deleteUnusedThumbnails(config appConfig) {
-	mediaDirPaths := []string{sharedMediaPath()}
+func deleteUnusedThumbnails(config appConfig, drafts bool) {
+	var mediaDirPaths []string
+	if !drafts {
+		mediaDirPaths = append(mediaDirPaths, sharedMediaPath())
+	}
 	for _, ceType := range []contentEntityType{Page, Post} {
-		for _, entry := range readDirIfExists(contentMediaDirPath(ceType, "")) {
+		for _, entry := range readDirIfExists(mediaDirPath(contentRef{ceType, ""}, drafts)) {
 			if entry.IsDir() {
-				mediaDirPaths = append(mediaDirPaths, contentMediaDirPath(ceType, entry.Name()))
+				mediaDirPaths = append(mediaDirPaths, mediaDirPath(contentRef{ceType, entry.Name()}, drafts))
 			}
 		}
 	}
@@ -206,69 +209,42 @@ func deleteImgThumbnails(imgDirPath string, _ appConfig) {
 	deleteThumbnails(imgDirPath, func(thumbnail) bool { return true })
 }
 
-func processOriginalMediaFiles(config appConfig, dryRun bool) bool {
+func processOriginalMediaFiles(mediaDirPaths []string, config appConfig, dryRun bool) bool {
+	if !config.resizeOrigImages || config.maxImgSize <= 0 || len(mediaDirPaths) == 0 {
+		return false
+	}
+	sprintln(" - inspecting original media files ...")
 	resizeCnt := 0
-	if config.resizeOrigImages && config.maxImgSize > 0 {
-		deployMediaDir := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, mediaDirName)
-		if dirExists(deployMediaDir) {
-			ceTypeMediaDirs := []string{
-				fmt.Sprintf("%s%c%s", deployMediaDir, os.PathSeparator, deployPageDirName),
-				fmt.Sprintf("%s%c%s", deployMediaDir, os.PathSeparator, deployPostDirName),
-			}
-			if len(ceTypeMediaDirs) > 0 {
-				sprintln(" - inspecting original media files ...")
-				for _, ceTypeMediaDir := range ceTypeMediaDirs {
-					if dirExists(ceTypeMediaDir) {
-						mediaDirEntries, err := os.ReadDir(ceTypeMediaDir)
-						check(err)
-						if len(mediaDirEntries) > 0 {
-							for _, mediaDirEntry := range mediaDirEntries {
-								mediaDirEntryInfo, err := mediaDirEntry.Info()
-								check(err)
-								if mediaDirEntryInfo.IsDir() {
-									mediaDirEntryName := mediaDirEntryInfo.Name()
-									mediaDirPath := fmt.Sprintf("%s%c%s", ceTypeMediaDir, os.PathSeparator, mediaDirEntryName)
-									imgFiles, err := listFilesByExt(mediaDirPath, thumbImageFileExtensions...)
-									check(err)
-									if len(imgFiles) > 0 {
-										for _, imgFile := range imgFiles {
-											if !strings.Contains(imgFile, thumbImgFileSuffix) { // skip thumbnail files
-												imgFilePath := fmt.Sprintf("%s%c%s", mediaDirPath, os.PathSeparator, imgFile)
-												if processOriginalMediaFile(imgFilePath, config, dryRun) {
-													resizeCnt++
-												}
-											}
-										}
-									}
-								}
-							}
-							if resizeCnt > 0 {
-								if dryRun {
-									sprintln(" - " + strconv.Itoa(resizeCnt) + " original image(s) exceed the max size")
-								} else {
-									sprintln(" - resized " + strconv.Itoa(resizeCnt) + " original image(s)")
-								}
-							}
-						}
-					}
-				}
-			}
-			sharedMediaDir := fmt.Sprintf("%s%c%s", deployMediaDir, os.PathSeparator, sharedMediaDirName)
-			if dirExists(sharedMediaDir) {
-				imgFiles, err := listFilesByExt(sharedMediaDir, thumbImageFileExtensions...)
-				check(err)
-				for _, imgFile := range imgFiles {
-					if !strings.Contains(imgFile, thumbImgFileSuffix) {
-						imgFilePath := fmt.Sprintf("%s%c%s", sharedMediaDir, os.PathSeparator, imgFile)
-						if processOriginalMediaFile(imgFilePath, config, dryRun) {
-							resizeCnt++
-						}
-					}
-				}
+	for _, dir := range mediaDirPaths {
+		imgFiles, err := listFilesByExt(dir, thumbImageFileExtensions...)
+		check(err)
+		for _, imgFile := range imgFiles {
+			if !strings.Contains(imgFile, thumbImgFileSuffix) && processOriginalMediaFile(filepath.Join(dir, imgFile), config, dryRun) {
+				resizeCnt++
 			}
 		}
 	}
+	if resizeCnt > 0 {
+		if dryRun {
+			sprintln(" - " + strconv.Itoa(resizeCnt) + " original image(s) exceed the max size")
+		} else {
+			sprintln(" - resized " + strconv.Itoa(resizeCnt) + " original image(s)")
+		}
+	}
 	return resizeCnt > 0
+}
+
+// resizeImagesIn skips the dirs that mbgen doesn't use, since the images in there are none of its business.
+func resizeImagesIn(dir string, config appConfig) {
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || imageOfThumbnail(entry.Name()) != "" {
+			return nil
+		}
+		if _, ok := contentOfMediaDir(filepath.Dir(path)); ok || filepath.Dir(path) == sharedMediaPath() {
+			processOriginalMediaFile(path, config, false)
+		}
+		return nil
+	})
 }
 
 func processOriginalMediaFile(mediaFilePath string, config appConfig, dryRun bool) bool {

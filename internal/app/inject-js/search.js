@@ -166,6 +166,8 @@ function renderNextSearchResultsPage() {
     }
     if (typeof renderAdmin === 'function') {
         renderAdmin();
+    } else if (typeof renderStateIcons === 'function') {
+        renderStateIcons();
     }
 }
 
@@ -178,7 +180,14 @@ function processContent(typeId) {
             const lDoc = document.implementation.createHTMLDocument();
             lDoc.documentElement.innerHTML = xhr.responseText;
             const lMainEl = lDoc.getElementsByTagName('main')[0];
-            const lHeaderEl = lMainEl.getElementsByTagName('header')[0];
+            const lEntryEl = lMainEl.getElementsByClassName('content-entry')[0]; // other themes may not have it
+            let lHeaderEl = lEntryEl ? lEntryEl.querySelector(':scope > header') : lMainEl.getElementsByTagName('header')[0];
+            if (!lHeaderEl) { // a page without a title
+                lHeaderEl = lDoc.createElement('header');
+                lHeaderEl.className = 'title';
+                lHeaderEl.innerHTML = '<span class="title"></span>';
+                (lEntryEl || lMainEl).prepend(lHeaderEl);
+            }
             lHeaderEl.innerHTML += '<span class="links"><a href="/' + typeId + '.html" class="permalink"><i class="fa-solid fa-link"></i></a></span>';
             searchResultsEl.innerHTML += lMainEl.innerHTML;
         } else {

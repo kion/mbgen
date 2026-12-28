@@ -281,3 +281,39 @@ func TestOldFileOfHomePageStaysWhileThereAreContentErrors(t *testing.T) {
 	requireErrorsContaining(t, generateSite(config), `links to post "gone"`)
 	requireFiles(t, []string{"deploy/page/about.html"}, true)
 }
+
+func TestTagLinksInIncludes(t *testing.T) {
+	post := func(name string) string {
+		return "---\ndate: 2026-01-01\ntags:\n  - " + name + "\ncollections:\n  C-" + name + ":\n    - I-" + name + "\n---\nText"
+	}
+	header := `<a href="/tags/">all</a> <a href="/tags/old/">old</a> <a class="x" href="/tags/new/">new</a> <a href="/tags/new/">again</a> <a href='https://example.com/collections/c-new/'>
+		<a href="/collections/c-new/i-new/index.html"> <a href="/collections/c-old/i-old/"> <a href="/tags/New/x.png"> <a href="https://other.com/tags/new/"> <b data-href="/tags/gone/">`
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": post("old"), "drafts/posts/d.md": post("new"), "drafts/pages/p.md": "Text",
+		"include/header.html": header, "include/page-head--p.html": `<a href="/tags/new/">`,
+	})
+	config.siteBaseURL = "https://example.com"
+	expected := "   - include/header.html: links to /collections/c-new/, but no published post is in that collection\n" +
+		"   - include/header.html: links to /collections/c-new/i-new/, but no published post is in that collection\n" +
+		"   - include/header.html: links to /tags/new/, but no published post has that tag\n"
+	runs := map[string]func(){
+		"generate": func() { generateSite(config) },
+		"serve":    func() { regenerate(config, getResourceLoader(config)) },
+		"inspect":  func() { _inspect(config) },
+	}
+	for name, run := range runs {
+		output := captureOutput(t, run)
+		if strings.Count(output, expected) != 1 || strings.Count(output, "links to /") != 3 || strings.Contains(output, "no issues found") {
+			t.Errorf("%s: expected:\n%s\ngot:\n%s", name, expected, output)
+		}
+	}
+	if readTestFile(t, "include/header.html") != header {
+		t.Error("the file must not be changed")
+	}
+	renameFile("drafts/posts/d.md", "posts/d.md")
+	for name, run := range runs {
+		if output := captureOutput(t, run); strings.Contains(output, "links to /") {
+			t.Errorf("%s: these exist now:\n%s", name, output)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -8,8 +9,17 @@ import (
 	"time"
 )
 
+// quiet is for commands that should only print their result, e.g. the list of `mbgen list`:
+// no progress messages, no warnings about the config, no "done".
+var quiet bool
+
 func exitWithError(err string) {
-	println(err)
+	if quiet {
+		// println would print nothing
+		printErr(errors.New(err))
+	} else {
+		println(err)
+	}
 	os.Exit(1)
 }
 
@@ -20,12 +30,18 @@ func check(err error) {
 }
 
 func println(strings ...interface{}) {
+	if quiet {
+		return
+	}
 	for _, s := range strings {
 		fmt.Println(s)
 	}
 }
 
 func sprintln(strings ...interface{}) {
+	if quiet {
+		return
+	}
 	fmt.Println("")
 	for _, s := range strings {
 		fmt.Println(s)

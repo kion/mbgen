@@ -72,7 +72,7 @@ func restartServer(config appConfig) {
 	clear(postCacheData)
 	clear(goodPages)
 	clear(goodPosts)
-	reportExistingContentErrors(config, getResourceLoader(config))
+	initServedSite(config, getResourceLoader(config))
 }
 
 func TestOnlyPostWithMistakeKeepsItsOldVersion(t *testing.T) {
@@ -272,6 +272,16 @@ func TestMistakesAfterRestart(t *testing.T) {
 	requireErrorsContaining(t, regenerate(config, getResourceLoader(config)), "b.md: invalid date", "n.md: invalid date")
 	requireTexts(t, "deploy/index.html", "New-C", "Old-B", "Old-A")
 	requireTexts(t, "deploy/post/b.html", "Old-B")
+}
+
+func TestMistakesAfterRestartWithAnotherOne(t *testing.T) {
+	config := versionsTestSite(t)
+	writeTestFile(t, "posts/a.md", taggedPost("2026-13-45", "New-A"))
+	restartServer(config)
+	writeTestFile(t, "posts/a.md", taggedPost("2026-01-01", "New-A"))
+	writeTestFile(t, "posts/b.md", taggedPost("2026-13-45", "New-B"))
+	requireErrorsContaining(t, regenerate(config, getResourceLoader(config)), "b.md: invalid date")
+	requireTexts(t, "deploy/index.html", "Old-C", "Old-B", "New-A")
 }
 
 func TestDeletedPostDoesNotComeBack(t *testing.T) {

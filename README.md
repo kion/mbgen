@@ -8,6 +8,7 @@ embracing the convention-over-configuration philosophy.
 * Built-in admin (content management) interface
 * Watch & hot reload mode: monitor changes to the content and media (image/video) files,
   generate the corresponding output files on the fly, and dynamically update the live view in browser
+* Drafts: write and preview pages/posts locally, among the published ones, without deploying them
 * Built-in search engine
 * Archive Index generation
 * Tag Index (Tag Cloud) generation
@@ -109,15 +110,92 @@ $ mbgen serve --admin
 ```
 
 Alternatively, you can use the `--watch-reload` flag
-to monitor any changes to the source content (`.md`) files in the `pages` and `posts` dirs,
+to monitor any changes to the source content (`.md`) files in the `pages`, `posts`, and `drafts` dirs, and to the images / videos,
 automatically regenerate the site on the fly, and see the changes dynamically reflected in browser.
 
 ```shell
 $ mbgen serve --watch-reload
 ```
 
-If the deleted page / post still has any media files, they are kept,
+With either flag, the site is generated when the server starts, the same way the `generate` command does it.
+With `--admin`, changes made to the content outside of the browser while it's running are generated as soon as you open a page.
+
+If you delete the `.md` file of a page / post yourself, its media files are kept,
 and you can review and clean them up right from the error bar shown in the browser.
+
+Alternatively, use the following commands to create or delete a page / post, and to list all the existing ones:
+
+```shell
+$ mbgen create post <post-id>
+$ mbgen create page <page-id>
+$ mbgen delete post <post-id>
+$ mbgen delete page <page-id>
+$ mbgen list
+```
+
+`mbgen delete` deletes the media files as well, and generates the site.
+It lists all the files and asks for a confirmation first, unless you use the `--yes` flag.
+The home page, and pages / posts that others link to, can't be deleted: neither with this command, nor in the admin interface.
+
+`mbgen list` prints nothing but the list, so that you can pipe it to other commands (e.g. `mbgen list | grep my-post`).
+It supports the `--posts-only`, `--pages-only`, and `--drafts-only` flags.
+
+## Drafts
+
+Any page / post in the `pages` / `posts` dir goes live the next time you deploy the site.
+If you want to keep one from being deployed, e.g. because it's not finished yet, make it a draft.
+
+Drafts are stored in a separate dir, which has the same structure as the one for published content:
+
+```
+├── drafts
+│   ├── media
+│   │   ├── post
+│   │   │   ├── my-idea
+│   │   │   │   ├── img-1.jpg
+│   ├── pages
+│   ├── posts
+│   │   ├── my-idea.md
+```
+
+* `mbgen generate` and `mbgen deploy` leave drafts out, along with their media files, tags, and collections.
+  The only exception is the shared media directory: anything in there is always deployed.
+* `mbgen serve --admin` and `mbgen serve --watch-reload` show drafts among the published content, marked with a crossed-out eye icon.
+  While there are drafts, you can switch between three views at the top of the page:
+    * **All**: everything, including drafts
+    * **Published**: the whole site the way it would be deployed, i.e. without drafts
+    * **Drafts**: a list of all the drafts
+* `mbgen serve` without any flags shows the site the way it was last generated, i.e. without drafts.
+* `mbgen inspect` checks drafts as well, but content errors in drafts don't prevent the site from being generated.
+* A published page / post can't link to a draft, since that would be a broken link on the live site. A draft can link to both published pages / posts and other drafts.
+* An ID can only be used once, i.e. there can't be a draft and a published post with the same ID.
+
+To create a draft, tick the checkbox in the **Create New Post** / **Create New Page** dialog, or use the `--draft` flag:
+
+```shell
+$ mbgen create post my-idea --draft
+```
+
+To publish it, or to turn a published page / post into a draft, click its eye icon (crossed out for drafts), or use the following commands:
+
+```shell
+$ mbgen publish post my-idea
+$ mbgen unpublish post my-idea
+```
+
+Both generate the site as well, but neither deploys it:
+an unpublished page / post stays on the live site until you run `mbgen deploy`.
+
+You can change the ID of a draft when publishing it. This also updates all the links to it:
+
+```shell
+$ mbgen publish post my-idea my-trip
+```
+
+You can also move the files yourself. In this case, make sure to move both the `.md` file and the media dir:
+it's a content error (see below) if only one of them is moved.
+
+_If your site is in a public Git repository, and your drafts are meant to stay private, add the `drafts` dir to `.gitignore`._
 
 ## Deployment
 
@@ -178,6 +256,14 @@ $ mbgen inspect
 $ mbgen inspect --fix
 ```
 
+* Delete generated files that are not needed anymore, or the media files of pages / posts that no longer exist
+  (use the `--dry-run` flag to only list the files that would be deleted):
+
+```shell
+$ mbgen cleanup
+$ mbgen cleanup media
+```
+
 * Parse content directories and print out the corresponding stats:
 ```shell
 $ mbgen stats
@@ -197,7 +283,8 @@ $ mbgen help [command]
 
 * Content files should be placed inside the
   `pages` and `posts` dirs and have the `.md` file extension
-  (any other files, as well as hidden ones, are ignored)
+  (any other files, as well as hidden ones, are ignored);
+  see _Drafts_ above for the ones that should not be deployed
 * The `deploy` dir contains all the content
   (images/videos, static resources, generated static `.html` site pages, etc.)
   to be uploaded to the web hosting server
@@ -362,7 +449,7 @@ $ mbgen help [command]
       * `[Sample Page]({%page:sample-page%})` — would render a link with title `Sample Page` to the page defined in the `pages/sample-page.md`
       * `[Sample Post 1]({%post:sample-post-1%})` — would render a link with title `Sample Post 1` to the post defined in the `posts/sample-post-1.md`
       * a link to a page / post that doesn't exist is a content error (see below), no matter how it's written, e.g. also `[Sample Post 1](/post/sample-post-1.html)`;
-        the admin interface refuses to delete a page / post while others link to it, and shows links to these
+        a page / post can't be deleted while others link to it, and the admin interface shows links to these
     * `#<tag>` — renders a hashtag link to the corresponding tag page
       * links to a tag / collection page are only rendered if there is a post with that tag / collection
         (i.e. listed in its YAML metadata), otherwise the link text is rendered as plain text,
@@ -444,12 +531,17 @@ $ mbgen help [command]
       * each warning lists the source Markdown file and the offending directive
     * _content errors_ — mistakes that prevent the site from being generated:
       * a content file name with characters that are not allowed in an ID
-      * a link to a page / post that doesn't exist
+      * a link to a page / post that doesn't exist, or to a draft
+        * this goes for any kind of link to a page / post, e.g. `{%post:my-idea%}`, `/post/my-idea.html`, `../post/my-idea.html`,
+          or the full address with either `http` or `https`
+        * links to drafts are also looked for in the `include` files (e.g. a menu), except for the ones that are commented out
+      * two pages / posts with the same ID, one of them being a draft
+      * files of a draft in the `deploy` dir, or files of a published page / post in the `drafts` dir
       * an image or any other media file that belongs to another page / post (see the shared media directory above)
       * orphaned media files, i.e. the ones in `deploy/media/<type>/<id>` without a page / post with that ID,
         e.g. because it was deleted or renamed: they would be uploaded along with the site
         (run `mbgen cleanup media` to clean them up, or `mbgen cleanup media --dry-run` to only list them)
-      * invalid `date`/`time`, or a missing `date` when it's required for feed generation
+      * invalid `date`/`time`, or a missing `date` when it's required for feed generation (drafts only need it once they get published)
       * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
       * content directive property without a value (e.g. `{media(x):1.jpg}`)
       * meta collection conflicts, or a `homePage` that doesn't exist
@@ -461,7 +553,7 @@ $ mbgen help [command]
           all the others are up to date
         * nothing is updated if there is no last good version to serve (e.g. after a restart),
           if that version has an error by now (e.g. a link to a post that was deleted since),
-          or if the error is not in a single page / post (e.g. a `homePage` that doesn't exist)
+          or if the error is not in a single page / post (e.g. a `homePage` that doesn't exist, or a menu that links to a draft)
         * orphaned media files don't hold anything up: they are listed in a separate error bar,
           which lets you review and clean them up
   * Custom/additional resources can be integrated on the global and/or theme level
@@ -605,6 +697,7 @@ or can even be completely omitted from the config):
     if the `resizeOrigImages` option is enabled, and:
     - the `generate` or the `deploy` command is run, or the site is deployed via the admin interface
       (in this case all the original images are inspected/resized)
+    - the `serve` command is started with the `--admin` or `--watch-reload` flag (all the original images as well)
     - the `inspect` command is run with the `--fix` flag (all the original images as well)
     - an original image is uploaded via the admin interface (see the `serve` command with the `--admin` flag)
     - an original image is added or replaced while the `serve` command is running with the `--watch-reload` flag
@@ -656,6 +749,10 @@ or can even be completely omitted from the config):
     the `deployPath` is used as a local path - this is mostly useful for testing purposes only_
 * [optional] `deployHost` - remote host (a domain name or an IP address) to deploy the site to
 * [optional] `deployUsername` - username for the SSH connection to the remote deployment host
+
+## Development
+
+See [ARCHITECTURE.md](https://github.com/kion/mbgen/blob/main/ARCHITECTURE.md) for how mbgen works on the inside.
 
 ## License
 

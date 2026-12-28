@@ -21,9 +21,15 @@ type siteUpdate struct {
 	waiting bool
 	// shown in the last good version, or left out if there was none yet
 	outdated []contentRef
+	// the browser shows the site with drafts, which never waits
+	hasDrafts          bool
+	outdatedWithDrafts []contentRef
 }
 
-func (u siteUpdate) shows(ref contentRef) bool {
+func (u siteUpdate) shows(ref contentRef, view siteView) bool {
+	if u.hasDrafts && view == siteViewAll {
+		return !slices.Contains(u.outdatedWithDrafts, ref)
+	}
 	return !u.waiting && !slices.Contains(u.outdated, ref)
 }
 
@@ -34,7 +40,7 @@ func contentToShow(pages []page, posts []post, postFiles map[string]os.FileInfo,
 	sorted := sortedPosts(posts, postFiles, config)
 	errs := fileErrors(pages, sorted, config)
 	// on copies, since this adds warnings
-	update := siteUpdate{errs: append(formatFileErrors(errs), siteErrors(slices.Clone(pages), sorted, config)...)}
+	update := siteUpdate{errs: allContentErrors(errs, slices.Clone(pages), sorted, config)}
 	if allOrNothing && len(update.errs) > 0 {
 		update.waiting = true
 		return nil, nil, update
@@ -55,7 +61,8 @@ func contentToShow(pages []page, posts []post, postFiles map[string]os.FileInfo,
 	shownPages := slices.Clone(pages)
 	shownPosts := sortedPosts(posts, postFiles, config)
 	resolveCollectionMedia(shownPosts, config)
-	if len(siteErrors(shownPages, shownPosts, config)) > 0 {
+	// a link in an include would be written to every page
+	if len(siteErrors(shownPages, shownPosts, config)) > 0 || len(includesLinkingToDrafts(config)) > 0 {
 		update.waiting = true
 		return nil, nil, update
 	}

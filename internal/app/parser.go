@@ -30,6 +30,92 @@ var (
 	feedMarkdown = /* const */ newMarkdown()
 )
 
+type contentDirectiveData struct {
+	Text                string
+	Media               []media
+	EmbeddedMedia       *embeddedMedia
+	Props               map[string]string
+	Columns             []colData
+	GridTemplateColumns string
+}
+
+func (c contentDirectiveData) Images() []media {
+	return c.filterMediaByType(Image)
+}
+
+func (c contentDirectiveData) Videos() []media {
+	return c.filterMediaByType(Video)
+}
+
+func (c contentDirectiveData) filterMediaByType(mType mediaType) []media {
+	var mList []media
+	for _, m := range c.Media {
+		if m.Type == mType {
+			mList = append(mList, m)
+		}
+	}
+	return mList
+}
+
+type colsBlock struct {
+	ph       string
+	weights  string
+	inner    string
+	original string
+}
+
+type colData struct {
+	Body  string
+	Align string
+}
+
+type embeddedMediaType int
+
+const (
+	UndefinedEmbeddedMediaType embeddedMediaType = iota
+	YouTube
+	Vimeo
+)
+
+var embeddedMediaTypes = /* const */ []embeddedMediaType{YouTube, Vimeo}
+
+var embeddedMediaTypeRegexp = /* const */ map[embeddedMediaType]*regexp.Regexp{
+	YouTube: regexp.MustCompile(`(?i)(youtu\.be/|youtube\.com/watch\?v=)([\w_-]+)`),
+	Vimeo:   regexp.MustCompile(`(?i)vimeo\.com/([\w_-]+)`),
+}
+
+func (c embeddedMediaType) String() string {
+	switch c {
+	case YouTube:
+		return "youtube"
+	case Vimeo:
+		return "vimeo"
+	}
+	panic("Undefined Embedded Media Type")
+}
+
+func (c embeddedMediaType) getCode(url string) string {
+	var codeGroup int
+	switch c {
+	case YouTube:
+		codeGroup = 2
+	case Vimeo:
+		codeGroup = 1
+	default:
+		panic("Undefined Embedded Media Type")
+	}
+	emm := embeddedMediaTypeRegexp[c].FindStringSubmatch(url)
+	if emm != nil {
+		return emm[codeGroup]
+	}
+	return ""
+}
+
+type embeddedMedia struct {
+	MediaType embeddedMediaType
+	Code      string
+}
+
 func newMarkdown(extensions ...goldmark.Extender) goldmark.Markdown {
 	return goldmark.New(
 		goldmark.WithExtensions(
@@ -54,19 +140,32 @@ func parseContent(config appConfig, resLoader resourceLoader, thumbHandler image
 }
 
 func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
-	markdownPageFiles := listMarkdownFiles(markdownPagesDirName)
+	return parsePageFiles(false, config, resLoader, thumbHandler, useCache)
+}
+
+func parseDraftPages(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
+	return parsePageFiles(true, config, resLoader, thumbHandler, useCache)
+}
+
+func parsePageFiles(draft bool, config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) []page {
+	markdownPagesDirPath := markdownDirPath(Page, draft)
+	markdownPageFiles := listMarkdownFiles(markdownPagesDirPath)
 	if len(markdownPageFiles) == 0 {
 		return nil
 	}
 
-	sprintln(" - parsing pages ...")
+	if draft {
+		sprintln(" - parsing draft pages ...")
+	} else {
+		sprintln(" - parsing pages ...")
+	}
 
 	var pages []page
 	for _, pageFile := range markdownPageFiles {
 		pageEntryFileName := pageFile.Name()
 		pageEntryModTime := pageFile.ModTime()
 		if useCache {
-			ce := getContentEntityFromCache(Page, pageEntryFileName, pageEntryModTime)
+			ce := getContentEntityFromCache(Page, pageEntryFileName, draft, pageEntryModTime)
 			if ce != nil {
 				page := ce.(page)
 				page.skipProcessing = true
@@ -74,14 +173,14 @@ func parsePages(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 				continue
 			}
 		}
-		content, ok := readMarkdownFile(markdownPagesDirName, pageEntryFileName)
+		content, ok := readMarkdownFile(markdownPagesDirPath, pageEntryFileName)
 		if !ok {
 			continue
 		}
-		pageId := pageEntryFileName[:len(pageEntryFileName)-len(filepath.Ext(pageEntryFileName))]
-		pageMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPageDirName, os.PathSeparator, pageId)
-		handleThumbnails(pageMediaDirPath, config, thumbHandler)
+		pageId := contentIdOf(pageEntryFileName)
+		handleThumbnails(mediaDirPath(contentRef{Page, pageId}, draft), config, thumbHandler)
 		page := parsePage(pageId, string(content), config, resLoader)
+		page.draft = draft
 		if useCache {
 			addContentEntityToCache(pageEntryFileName, pageEntryModTime, page)
 		}
@@ -101,26 +200,35 @@ func parsePosts(config appConfig, resLoader resourceLoader, thumbHandler imageTh
 // parsePostFiles leaves out what depends on the other posts:
 // some of them may still be replaced by an older version.
 func parsePostFiles(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]post, map[string]os.FileInfo) {
-	markdownPostFiles := listMarkdownFiles(markdownPostsDirName)
+	return parsePostFilesOf(false, config, resLoader, thumbHandler, useCache)
+}
+
+func parseDraftPosts(config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]post, map[string]os.FileInfo) {
+	return parsePostFilesOf(true, config, resLoader, thumbHandler, useCache)
+}
+
+func parsePostFilesOf(draft bool, config appConfig, resLoader resourceLoader, thumbHandler imageThumbnailHandler, useCache bool) ([]post, map[string]os.FileInfo) {
+	markdownPostsDirPath := markdownDirPath(Post, draft)
+	markdownPostFiles := listMarkdownFiles(markdownPostsDirPath)
 	if len(markdownPostFiles) == 0 {
 		return nil, nil
 	}
 
-	sort.Slice(markdownPostFiles, func(i, j int) bool {
-		return markdownPostFiles[i].Name() > markdownPostFiles[j].Name()
-	})
-
-	sprintln(" - parsing posts ...")
+	if draft {
+		sprintln(" - parsing draft posts ...")
+	} else {
+		sprintln(" - parsing posts ...")
+	}
 
 	var posts []post
 	postFiles := make(map[string]os.FileInfo, len(markdownPostFiles))
 	for _, postFile := range markdownPostFiles {
 		postEntryFileName := postFile.Name()
-		postId := postEntryFileName[:len(postEntryFileName)-len(filepath.Ext(postEntryFileName))]
+		postId := contentIdOf(postEntryFileName)
 		postFiles[postId] = postFile
 		postEntryModTime := postFile.ModTime()
 		if useCache {
-			ce := getContentEntityFromCache(Post, postEntryFileName, postEntryModTime)
+			ce := getContentEntityFromCache(Post, postEntryFileName, draft, postEntryModTime)
 			if ce != nil {
 				post := ce.(post)
 				post.skipProcessing = true
@@ -128,13 +236,13 @@ func parsePostFiles(config appConfig, resLoader resourceLoader, thumbHandler ima
 				continue
 			}
 		}
-		content, ok := readMarkdownFile(markdownPostsDirName, postEntryFileName)
+		content, ok := readMarkdownFile(markdownPostsDirPath, postEntryFileName)
 		if !ok {
 			continue
 		}
-		postMediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, deployPostDirName, os.PathSeparator, postId)
-		handleThumbnails(postMediaDirPath, config, thumbHandler)
+		handleThumbnails(mediaDirPath(contentRef{Post, postId}, draft), config, thumbHandler)
 		post := parsePost(postId, string(content), config, resLoader)
+		post.draft = draft
 		if useCache {
 			addContentEntityToCache(postEntryFileName, postEntryModTime, post)
 		}
@@ -843,23 +951,22 @@ func appendUnparsedDirectiveWarnings(warnings []string, body string) []string {
 }
 
 func listAllMedia(contentEntityType contentEntityType, contentEntityId string, skipFiles []string) []string {
-	ceType := strings.ToLower(contentEntityType.String())
 	var allMedia []string
-	mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, contentEntityId)
+	mDirPath := usedMediaDirPath(contentRef{contentEntityType, contentEntityId})
 	// skip an explicitly-listed file by its full name or its extension-less base name
 	// (an explicit reference may omit the extension, e.g. `{media:3}` excludes `3.jpg`)
 	skip := func(file string) bool {
 		return slices.Contains(skipFiles, file) || slices.Contains(skipFiles, stripExt(file))
 	}
-	if dirExists(mediaDirPath) {
-		videoFiles, err := listFilesByExt(mediaDirPath, videoFileExtensions...)
+	if dirExists(mDirPath) {
+		videoFiles, err := listFilesByExt(mDirPath, videoFileExtensions...)
 		check(err)
 		for _, video := range videoFiles {
 			if !skip(video) {
 				allMedia = append(allMedia, video)
 			}
 		}
-		imageFiles, err := listFilesByExt(mediaDirPath, imageFileExtensions...)
+		imageFiles, err := listFilesByExt(mDirPath, imageFileExtensions...)
 		check(err)
 		for _, image := range imageFiles {
 			if !skip(image) && !strings.Contains(image, thumbImgFileSuffix) {
@@ -871,14 +978,14 @@ func listAllMedia(contentEntityType contentEntityType, contentEntityId string, s
 }
 
 func listSharedMedia() []string {
-	mediaDirPath := fmt.Sprintf("%s%c%s%c%s",
+	mDirPath := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	var allMedia []string
-	if dirExists(mediaDirPath) {
-		videoFiles, err := listFilesByExt(mediaDirPath, videoFileExtensions...)
+	if dirExists(mDirPath) {
+		videoFiles, err := listFilesByExt(mDirPath, videoFileExtensions...)
 		check(err)
 		allMedia = append(allMedia, videoFiles...)
-		imageFiles, err := listFilesByExt(mediaDirPath, imageFileExtensions...)
+		imageFiles, err := listFilesByExt(mDirPath, imageFileExtensions...)
 		check(err)
 		for _, image := range imageFiles {
 			if !strings.Contains(image, thumbImgFileSuffix) {
@@ -889,7 +996,7 @@ func listSharedMedia() []string {
 	return allMedia
 }
 
-func buildMediaItem(mediaFileName string, uriSubPath string, dirSubPath string, config appConfig) *media {
+func buildMediaItem(mediaFileName string, uriSubPath string, dirPath string, config appConfig) *media {
 	mediaUri := "/" + mediaDirName + "/" + uriSubPath + "/" + mediaFileName
 	mediaFileExt := strings.ToLower(filepath.Ext(mediaFileName))
 	if slices.Contains(imageFileExtensions, mediaFileExt) {
@@ -897,11 +1004,7 @@ func buildMediaItem(mediaFileName string, uriSubPath string, dirSubPath string, 
 		for _, thSize := range config.thumbSizes {
 			thFileSuffix := "_" + strconv.Itoa(thSize) + thumbImgFileSuffix + mediaFileExt
 			thumbFile := mediaFileName + thFileSuffix
-			thumbFilePath := fmt.Sprintf("%s%c%s%c%s%c%s",
-				deployDirName, os.PathSeparator,
-				mediaDirName, os.PathSeparator,
-				dirSubPath, os.PathSeparator, thumbFile)
-			if config.useThumbs && fileExists(thumbFilePath) {
+			if config.useThumbs && fileExists(filepath.Join(dirPath, thumbFile)) {
 				thumbs = append(thumbs, thumb{Uri: "/" + mediaDirName + "/" + uriSubPath + "/" + thumbFile, Size: thSize})
 			} else {
 				thumbs = append(thumbs, thumb{Uri: mediaUri, Size: thSize})
@@ -1028,12 +1131,10 @@ func expandMediaFileName(name string, dir string) []string {
 
 func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntityType, contentEntityId string, config appConfig, isExplicit bool, captions map[string]string) []media {
 	var allMedia []media
-	ceType := strings.ToLower(contentEntityType.String())
-	contentUriSubPath := ceType + "/" + contentEntityId
-	contentDirSubPath := ceType + string(os.PathSeparator) + contentEntityId
-	mediaDirBasePath := filepath.Join(deployDirName, mediaDirName)
-	contentDir := filepath.Join(mediaDirBasePath, contentDirSubPath)
-	sharedDir := filepath.Join(mediaDirBasePath, sharedMediaDirName)
+	ref := contentRef{contentEntityType, contentEntityId}
+	contentUriSubPath := strings.ToLower(contentEntityType.String()) + "/" + contentEntityId
+	contentDir := usedMediaDirPath(ref)
+	sharedDir := sharedMediaPath()
 	// attach a caption to a resolved media item by exact file name first, then base name
 	// (so a base-name caption applies to every file sharing that base name)
 	attach := func(m *media, fileName string) {
@@ -1053,7 +1154,7 @@ func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntit
 		}
 		if !isExplicit {
 			// names came from listAllMedia — already actual content-specific file names
-			if m := buildMediaItem(mediaFileName, contentUriSubPath, contentDirSubPath, config); m != nil {
+			if m := buildMediaItem(mediaFileName, contentUriSubPath, contentDir, config); m != nil {
 				attach(m, mediaFileName)
 				allMedia = append(allMedia, *m)
 			}
@@ -1062,25 +1163,30 @@ func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntit
 		if hasSupportedExt(mediaFileName) {
 			// explicit reference carrying an extension: prefer the content-specific file,
 			// fall back to shared when missing there; still render with the content URI when absent from both
-			uriSubPath, dirSubPath := contentUriSubPath, contentDirSubPath
+			uriSubPath, dirPath := contentUriSubPath, contentDir
 			if !fileExists(filepath.Join(contentDir, mediaFileName)) && fileExists(filepath.Join(sharedDir, mediaFileName)) {
-				uriSubPath, dirSubPath = sharedMediaDirName, sharedMediaDirName
+				uriSubPath, dirPath = sharedMediaDirName, sharedDir
 			}
-			if m := buildMediaItem(mediaFileName, uriSubPath, dirSubPath, config); m != nil {
+			if m := buildMediaItem(mediaFileName, uriSubPath, dirPath, config); m != nil {
 				attach(m, mediaFileName)
 				allMedia = append(allMedia, *m)
 			}
 			continue
 		}
 		// extension-less reference: expand to the actual file(s) on disk, content dir then shared
-		uriSubPath, dirSubPath := contentUriSubPath, contentDirSubPath
+		uriSubPath, dirPath := contentUriSubPath, contentDir
 		resolved := expandMediaFileName(mediaFileName, contentDir)
 		if len(resolved) == 0 {
-			uriSubPath, dirSubPath = sharedMediaDirName, sharedMediaDirName
+			// from a draft, `../` doesn't lead to the files of published posts, which are a mistake there as well
+			dirPath = mediaDirPath(ref, false)
+			resolved = expandMediaFileName(mediaFileName, dirPath)
+		}
+		if len(resolved) == 0 {
+			uriSubPath, dirPath = sharedMediaDirName, sharedDir
 			resolved = expandMediaFileName(mediaFileName, sharedDir)
 		}
 		for _, fileName := range resolved {
-			if m := buildMediaItem(fileName, uriSubPath, dirSubPath, config); m != nil {
+			if m := buildMediaItem(fileName, uriSubPath, dirPath, config); m != nil {
 				attach(m, fileName)
 				allMedia = append(allMedia, *m)
 			}
@@ -1095,37 +1201,25 @@ func parseSharedMediaFileNames(mediaFileNames []string, config appConfig) []medi
 		if strings.Contains(mediaFileName, thumbImgFileSuffix) {
 			continue
 		}
-		if m := buildMediaItem(mediaFileName, sharedMediaDirName, sharedMediaDirName, config); m != nil {
+		if m := buildMediaItem(mediaFileName, sharedMediaDirName, sharedMediaPath(), config); m != nil {
 			allMedia = append(allMedia, *m)
 		}
 	}
 	return allMedia
 }
 
-// inspectTagTitleDuplicates returns a map of normalized tag URI -> sorted distinct
-// original titles, for URIs that appear with more than one distinct title across the given posts.
+// inspectTagTitleDuplicates returns a map of normalized tag URI -> sorted distinct original titles,
+// for URIs that appear with more than one distinct title across the given posts.
 func inspectTagTitleDuplicates(posts []post) map[string][]string {
-	byUri := map[string]map[string]struct{}{}
+	return tagTitles(posts).duplicates()
+}
+
+func tagTitles(posts []post) titlesByURI {
+	titles := titlesByURI{}
 	for _, p := range posts {
 		for _, t := range p.Tags {
-			uri := normalizeURIString(t)
-			if byUri[uri] == nil {
-				byUri[uri] = map[string]struct{}{}
-			}
-			byUri[uri][t] = struct{}{}
+			titles.add(normalizeURIString(t), t)
 		}
 	}
-	out := map[string][]string{}
-	for uri, titles := range byUri {
-		if len(titles) < 2 {
-			continue
-		}
-		list := make([]string, 0, len(titles))
-		for t := range titles {
-			list = append(list, t)
-		}
-		sort.Strings(list)
-		out[uri] = list
-	}
-	return out
+	return titles
 }

@@ -19,8 +19,79 @@ import (
 	"github.com/gorilla/feeds"
 )
 
+type renderOptions struct {
+	withoutFeeds    bool
+	withDraftList   bool
+	withoutProgress bool
+}
+
+func (o renderOptions) printProgress(message string) {
+	if !o.withoutProgress {
+		sprintln(message)
+	}
+}
+
+type processorOutputHandler func(outputFilePath string, data []byte) bool
+
+type pagerData struct {
+	CurrPageNum   int
+	TotalPageCnt  int
+	PageUriPrefix string
+	IndexPageUri  string
+}
+
+type archiveIndexData struct {
+	YearData []archiveYearData
+}
+
+type archiveYearData struct {
+	Year      int
+	MonthData []archiveMonthData
+}
+
+type archiveMonthData struct {
+	Month   time.Month
+	PostCnt int
+}
+
+type tagData struct {
+	Title string
+	URI   string
+	Count int
+	Ratio float64
+}
+
+type mapItem struct {
+	Key, Value interface{}
+}
+
+type mapSlice []mapItem
+
+func (ms mapSlice) MarshalJSON() ([]byte, error) {
+	buf := &bytes.Buffer{}
+	buf.Write([]byte{'{'})
+	for i, mi := range ms {
+		b, err := json.Marshal(&mi.Value)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(fmt.Sprintf("%q:", fmt.Sprintf("%v", mi.Key)))
+		buf.Write(b)
+		if i < len(ms)-1 {
+			buf.Write([]byte{','})
+		}
+	}
+	buf.Write([]byte{'}'})
+	return buf.Bytes(), nil
+}
+
 func process(pages []page, posts []post,
 	resLoader resourceLoader, handleOutput processorOutputHandler) stats {
+	return renderSite(pages, posts, resLoader, renderOptions{}, handleOutput)
+}
+
+func renderSite(pages []page, posts []post,
+	resLoader resourceLoader, options renderOptions, handleOutput processorOutputHandler) stats {
 	var searchIndex = mapSlice{}
 	// aggregate collections up front: embedded collection views on pages,
 	// post footer back-links, and collection page generation all depend on the aggregated model
@@ -42,14 +113,14 @@ func process(pages []page, posts []post,
 		}
 	}
 	listPages := existingListPages(posts, collections, resLoader.config)
-	pageCnt := processPages(pages, collections, listPages, &searchIndex, resLoader, handleOutput)
-	postCnt, tagCnt, collCnt, collItemCnt := processPosts(posts, collections, listPages, &searchIndex, resLoader, handleOutput)
+	pageCnt := processPages(pages, collections, listPages, &searchIndex, resLoader, options, handleOutput)
+	postCnt, tagCnt, collCnt, collItemCnt := processPosts(posts, collections, listPages, &searchIndex, resLoader, options, handleOutput)
 	config := resLoader.config
-	if len(config.generateFeeds) > 0 {
+	if len(config.generateFeeds) > 0 && !options.withoutFeeds {
 		generateFeeds(posts, listPages, config, handleOutput)
 	}
 	if config.enableSearch {
-		sprintln(" - generating search files ...")
+		options.printProgress(" - generating search files ...")
 		searchIndexJson, err := json.Marshal(searchIndex)
 		check(err)
 		searchIndexOutputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, searchIndexFileName)
@@ -75,9 +146,9 @@ func process(pages []page, posts []post,
 }
 
 func processPages(pages []page, collections []collectionData, listPages listPageLinks, searchIndex *mapSlice,
-	resLoader resourceLoader, handleOutput processorOutputHandler) int {
+	resLoader resourceLoader, options renderOptions, handleOutput processorOutputHandler) int {
 	if pages != nil {
-		sprintln(" - processing pages ...")
+		options.printProgress(" - processing pages ...")
 
 		title := resLoader.config.siteName
 		homePage := resLoader.config.homePage
@@ -86,7 +157,7 @@ func processPages(pages []page, collections []collectionData, listPages listPage
 			// a page embedding collections via {collection:...} directives is always (re)processed
 			// — its output depends on post data, not just its own file; the same goes for links to list pages
 			if !page.skipProcessing || len(page.CollectionRefs) > 0 || listPages.isLinkedIn(page.Body) {
-				page.Body = linkToHomePage(listPages.unlinkMissing(page.Body), resLoader.config)
+				page.Body = linkToHomePage(contentRef{Page, page.Id}, listPages.unlinkMissing(page.Body), resLoader.config)
 				if len(page.CollectionRefs) > 0 {
 					page.Body = renderEmbeddedCollections(page.Body, collections, resLoader)
 				}
@@ -119,17 +190,18 @@ func processPages(pages []page, collections []collectionData, listPages listPage
 }
 
 func processPosts(posts []post, collections []collectionData, listPages listPageLinks, searchIndex *mapSlice,
-	resLoader resourceLoader, handleOutput processorOutputHandler) (int, int, int, int) {
+	resLoader resourceLoader, options renderOptions, handleOutput processorOutputHandler) (int, int, int, int) {
 	tagCnt := 0
 	collCnt := 0
 	collItemCnt := 0
+	draftListContent := ""
 	if len(posts) == 0 && resLoader.config.homePage == "" {
 		// otherwise the home page would keep showing the last deleted post
 		outputFilePath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, indexPageFileName)
 		processContent(indexPageFileName, Post, resLoader.config.siteName, "", outputFilePath, resLoader, handleOutput)
 	}
 	if posts != nil {
-		sprintln(" - processing posts ...")
+		options.printProgress(" - processing posts ...")
 
 		config := resLoader.config
 
@@ -178,7 +250,7 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 				post.Body = listPages.unlinkMissing(post.Body)
 				post.skipProcessing = false
 			}
-			post.Body = linkToHomePage(post.Body, config)
+			post.Body = linkToHomePage(contentRef{Post, post.Id}, post.Body, config)
 			pTitle := title
 			if post.Title != "" {
 				pTitle = title + " - " + post.Title
@@ -192,8 +264,13 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 			postContent := strings.TrimSpace(postContentBuffer.String())
 
 			postPageContent += postContent
+			if post.draft {
+				draftListContent += postContent
+			}
 
-			if !post.skipProcessing {
+			// the links in the footer depend on other posts and pages
+			hasFooterLinks := len(post.Collections) > 0 || len(post.MetaCollections) > 0
+			if !post.skipProcessing || hasFooterLinks {
 				var singlePostContentBuffer bytes.Buffer
 				err = postContentTemplate.Execute(&singlePostContentBuffer, templateContent{EntityType: Post, Title: pTitle, Content: post, Config: buildTemplateConfigMap(resLoader.config)})
 				check(err)
@@ -321,7 +398,7 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 		}
 
 		if config.generateArchive && len(archivePostCnt) > 0 {
-			sprintln(" - generating archive ...")
+			options.printProgress(" - generating archive ...")
 			archiveTemplate := compileArchiveTemplate(resLoader)
 			outputFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, deployArchiveDirName, os.PathSeparator, indexPageFileName)
 			var archiveContentBuffer bytes.Buffer
@@ -369,7 +446,7 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 					return iCnt > jCnt
 				})
 				// ======================================================================
-				sprintln(" - generating tag index ...")
+				options.printProgress(" - generating tag index ...")
 				tagIndexTemplate := compileTagIndexTemplate(resLoader)
 				outputFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, deployTagsDirName, os.PathSeparator, indexPageFileName)
 				var tagIndexContentBuffer bytes.Buffer
@@ -379,12 +456,16 @@ func processPosts(posts []post, collections []collectionData, listPages listPage
 					handleOutput(outputFilePath, tagIndexContentBuffer.Bytes())
 				}
 			}
-			sprintln(" - generating tag pages ...")
+			options.printProgress(" - generating tag pages ...")
 			tagCnt = tagPostCntLen
 			processPaginatedPostContent(tagPostCnt, tagContent, pageSize, deployTagsDirName, pagerTemplate, resLoader, handleOutput)
 		}
 
-		collCnt, collItemCnt = processCollections(collections, collPostCnt, collContent, pagerTemplate, resLoader, handleOutput)
+		collCnt, collItemCnt = processCollections(collections, collPostCnt, collContent, pagerTemplate, resLoader, options, handleOutput)
+	}
+	if options.withDraftList {
+		processContent(indexPageFileName, Post, resLoader.config.siteName+" - Drafts", draftListContent,
+			filepath.Join(deployDirName, draftsDirName, indexPageFileName), resLoader, handleOutput)
 	}
 	return len(posts), tagCnt, collCnt, collItemCnt
 }
@@ -480,18 +561,31 @@ func escapeTemplateActions(content string) string {
 // the content of `<pre>...</pre>` blocks is preserved verbatim so
 // that fenced code blocks rendered by goldmark keep their original spacing
 func collapseBlankLines(data []byte) []byte {
-	s := string(data)
-	var out strings.Builder
-	out.Grow(len(s))
+	out := make([]byte, 0, len(data))
 	lastIdx := 0
-	for _, loc := range preRegexp.FindAllStringIndex(s, -1) {
-		start, end := loc[0], loc[1]
-		out.WriteString(blankLineRunRegexp.ReplaceAllString(s[lastIdx:start], "\n"))
-		out.WriteString(s[start:end])
-		lastIdx = end
+	for _, loc := range preRegexp.FindAllIndex(data, -1) {
+		out = appendWithoutBlankLines(out, data[lastIdx:loc[0]])
+		out = append(out, data[loc[0]:loc[1]]...)
+		lastIdx = loc[1]
 	}
-	out.WriteString(blankLineRunRegexp.ReplaceAllString(s[lastIdx:], "\n"))
-	return []byte(out.String())
+	return appendWithoutBlankLines(out, data[lastIdx:])
+}
+
+// appendWithoutBlankLines doesn't use a regular expression,
+// because that took almost half of the time needed to render the site.
+func appendWithoutBlankLines(out []byte, html []byte) []byte {
+	for {
+		lineEnd := bytes.IndexByte(html, '\n')
+		if lineEnd == -1 {
+			return append(out, html...)
+		}
+		out = append(out, html[:lineEnd+1]...)
+		html = html[lineEnd+1:]
+		text := bytes.TrimLeft(html, " \t\n")
+		if bytes.IndexByte(html[:len(html)-len(text)], '\n') != -1 {
+			html = text
+		}
+	}
 }
 
 // siteUpdateLock must be held by everything that updates the site or uses the parser/template caches:
@@ -503,7 +597,7 @@ var siteUpdateLock sync.Mutex
 func generateSite(config appConfig) []string {
 	clearTemplateCaches()
 	resLoader := getResourceLoader(config)
-	processOriginalMediaFiles(config, false)
+	processOriginalMediaFiles(mediaDirs(false), config, false)
 	processImgThumbnails(sharedMediaPath(), config)
 	pages := parsePages(config, resLoader, processImgThumbnails, false)
 	posts, postFiles := parsePostFiles(config, resLoader, processImgThumbnails, false)
@@ -514,6 +608,12 @@ func generateSite(config appConfig) []string {
 		return errs
 	}
 
+	copyThemeResources(config)
+	generateOutput(pages, posts, config, resLoader)
+	return nil
+}
+
+func copyThemeResources(config appConfig) {
 	sprintln(" - copying theme resources ...")
 	themeResourcesDirPath := fmt.Sprintf("%s%c%s", config.theme, os.PathSeparator, resourcesDirName)
 	deployResourcesDirPath := fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, resourcesDirName)
@@ -524,9 +624,7 @@ func generateSite(config appConfig) []string {
 		searchJSFilePath := fmt.Sprintf("%s%c%s", deployResourcesDirPath, os.PathSeparator, searchJSFileName)
 		writeDataToFileIfChanged(searchJSFilePath, []byte(searchJS))
 	}
-
-	generateOutput(pages, posts, config, resLoader)
-	return nil
+	themeResourcesPending = false
 }
 
 func regenerate(config appConfig, resLoader resourceLoader) []string {
@@ -536,20 +634,12 @@ func regenerate(config appConfig, resLoader resourceLoader) []string {
 // updateSite reflects content changes while the site is being served;
 // a content error must not stop the server, so the last good version of the content stays in place then.
 func updateSite(config appConfig, resLoader resourceLoader) siteUpdate {
-	return updateServedSite(config, resLoader, false)
-}
-
-// updateSiteIfValid is for changes that are undone if there is any mistake: nothing of them may be shown then.
-func updateSiteIfValid(config appConfig, resLoader resourceLoader) siteUpdate {
-	return updateServedSite(config, resLoader, true)
-}
-
-func updateServedSite(config appConfig, resLoader resourceLoader, allOrNothing bool) siteUpdate {
+	sources := currentSources(config)
 	clearTemplateCaches()
 	processImgThumbnails(sharedMediaPath(), config)
 	pages := parsePages(config, resLoader, processImgThumbnails, true)
 	posts, postFiles := parsePostFiles(config, resLoader, processImgThumbnails, true)
-	shownPages, shownPosts, update := contentToShow(pages, posts, postFiles, config, allOrNothing)
+	shownPages, shownPosts, update := contentToShow(pages, posts, postFiles, config, false)
 	if len(update.errs) > 0 {
 		// cached entries are assumed to have their own page written already,
 		// but the ones parsed just now may not get written because of a mistake,
@@ -567,8 +657,13 @@ func updateServedSite(config appConfig, resLoader resourceLoader, allOrNothing b
 	}
 	reportContentErrors(update)
 	if !update.waiting {
+		if themeResourcesPending {
+			copyThemeResources(config)
+		}
 		generateOutput(shownPages, shownPosts, config, resLoader)
 	}
+	updateSiteWithDrafts(pages, posts, postFiles, &update, config, resLoader)
+	siteSources.Store(&sources)
 	return update
 }
 
@@ -586,9 +681,7 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 				outputDir := outputFilePath[:idx]
 				createDirIfNotExists(outputDir)
 			}
-			if strings.HasSuffix(outputFilePath, contentFileExtension) {
-				data = collapseBlankLines(data)
-			}
+			data = finishOutput(outputFilePath, data)
 			currentFiles[outputFilePath] = struct{}{}
 			generated := writeDataToFileIfChanged(outputFilePath, data)
 			if generated {
@@ -602,11 +695,19 @@ func generateOutput(pages []page, posts []post, config appConfig, resLoader reso
 	removeStaleFeedAndSearchFiles(currentFiles)
 	removeOldFileOfHomePage(config)
 	deleteGeneratedLeftovers()
-	deleteUnusedThumbnails(config)
+	deleteUnusedThumbnails(config, false)
 	handleStats(pStats)
 	// surface content-directive warnings at the very end so they are not buried
 	// under the per-file "generated file:" output
 	reportContentWarnings(pages, posts)
+	reportIncludeWarnings(posts, config)
+}
+
+func finishOutput(outputFilePath string, data []byte) []byte {
+	if strings.HasSuffix(outputFilePath, contentFileExtension) {
+		return collapseBlankLines(data)
+	}
+	return data
 }
 
 // removeStaleListPages deletes the list pages left over from previous runs, since these may still show deleted posts.
@@ -682,12 +783,12 @@ func reportContentWarnings(pages []page, posts []post) bool {
 	var entries []fileWarnings
 	for _, p := range pages {
 		if len(p.Warnings) > 0 {
-			entries = append(entries, fileWarnings{filepath.Join(markdownPagesDirName, p.Id+markdownFileExtension), p.Warnings})
+			entries = append(entries, fileWarnings{p.sourcePath(), p.Warnings})
 		}
 	}
 	for _, p := range posts {
 		if len(p.Warnings) > 0 {
-			entries = append(entries, fileWarnings{filepath.Join(markdownPostsDirName, p.Id+markdownFileExtension), p.Warnings})
+			entries = append(entries, fileWarnings{p.sourcePath(), p.Warnings})
 		}
 	}
 	if len(entries) == 0 {
@@ -752,7 +853,7 @@ func generateFeeds(posts []post, listPages listPageLinks, config appConfig, hand
 		itemTitle := buildFeedItemTitle(p)
 
 		// build feed item content excerpt
-		itemContent := linkToHomePage(listPages.unlinkMissing(buildFeedItemExcerpt(p, config)), config)
+		itemContent := linkToHomePage(contentRef{Post, p.Id}, listPages.unlinkMissing(buildFeedItemExcerpt(p, config)), config)
 
 		// construct item URL (deployPostDirName is "post", not "deploy/post")
 		itemURL := fmt.Sprintf("%s/%s/%s%s", config.siteBaseURL, deployPostDirName, p.Id, contentFileExtension)
@@ -1018,7 +1119,7 @@ func getFirstImageFromContent(content string, mediaList []media, config appConfi
 		if len(resolved) == 0 {
 			return nil
 		}
-		m := buildMediaItem(resolved[0], sharedMediaDirName, sharedMediaDirName, config)
+		m := buildMediaItem(resolved[0], sharedMediaDirName, sharedMediaDir, config)
 		if m == nil || m.Type != Image {
 			return nil
 		}

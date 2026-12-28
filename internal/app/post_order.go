@@ -4,14 +4,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/civil"
 )
 
-// sortPosts expects the posts sorted by file name, descending:
-// that is also the order of posts with the same timestamp.
 func sortPosts(posts []post, files map[string]os.FileInfo, config appConfig) {
+	// also needed for sorting by time, as the order of posts with the same timestamp
+	slices.SortStableFunc(posts, func(a, b post) int {
+		return strings.Compare(b.Id, a.Id)
+	})
 	if config.sortPostsBy == sortByDateTime {
 		sortPostsByDateTime(posts, files)
 	}
@@ -31,7 +34,7 @@ func sortPostsByDateTime(posts []post, files map[string]os.FileInfo) {
 	for _, p := range posts {
 		if p.Date.IsZero() {
 			file := files[p.Id]
-			timestamps[p.Id] = fileCreationTime(filepath.Join(markdownPostsDirName, file.Name()), file)
+			timestamps[p.Id] = fileCreationTime(filepath.Join(markdownDirPath(Post, p.draft), file.Name()), file)
 		} else {
 			timestamps[p.Id] = civil.DateTime{Date: p.Date, Time: p.Time}.In(time.Local)
 		}

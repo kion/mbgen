@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -33,6 +34,7 @@ func writeJSON(writer http.ResponseWriter, value any) {
 func newServeMux(addr string, admin bool, watch chan watchReloadData, config appConfig, resLoader resourceLoader) *http.ServeMux {
 	mux := http.NewServeMux()
 	pages := newOpenPages()
+	withDrafts := admin || watch != nil
 	if watch != nil {
 		go func() {
 			for data := range watch {
@@ -43,6 +45,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 			handleOpenPage(writer, request, pages)
 		})
 	}
+	configuredAdminJS := strings.Replace(adminJS, deployCommandAvailablePlaceholder, strconv.FormatBool(config.deployPath != ""), 1)
 	mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 		path := request.URL.Path
 		println(" - request received: " + path)
@@ -55,25 +58,41 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 			if !specificResourceRequested {
 				filePath += indexPageFileName
 			}
-			if fileExists(filePath) {
-				// must precede reading the file: a change in between causes an extra reload, but doesn't get lost
-				version := pages.currentVersion()
-				data, err := os.ReadFile(filePath)
-				check(err)
-				if strings.HasSuffix(filePath, contentFileExtension) {
+			isPage := strings.HasSuffix(filePath, contentFileExtension)
+			if admin && isPage {
+				refreshServedSite(config, resLoader)
+			}
+			view := siteViewDeploy
+			if withDrafts {
+				view = requestedSiteView(request)
+			}
+			// must precede reading the file: a change in between causes an extra reload, but doesn't get lost
+			version := pages.currentVersion()
+			if withDrafts && isPage {
+				pageView, redirectTo := viewOfPage(filePath, view, config)
+				if redirectTo != "" {
+					http.Redirect(writer, request, redirectTo, http.StatusFound)
+					return
+				}
+				if pageView != view {
+					view = pageView
+					http.SetCookie(writer, &http.Cookie{Name: siteViewCookieName, Value: string(view), Path: "/", SameSite: http.SameSiteLaxMode})
+				}
+			}
+			if data, found := readSiteFile(filePath, view); found {
+				var err error
+				if isPage {
 					html := string(data)
-					if admin || watch != nil {
+					if withDrafts {
 						html = strings.Replace(html,
 							bodyClosingTag,
-							jsOpeningTag+stickyBarsJS+contentErrorsJS+cleanUpJS+jsClosingTag+bodyClosingTag,
+							jsOpeningTag+stickyBarsJS+contentErrorsJS+cleanUpJS+strings.Replace(draftsJS, siteViewPlaceholder, string(view), 1)+jsClosingTag+bodyClosingTag,
 							1)
 					}
 					if admin {
-						deployCommandAvailable := config.deployPath != ""
-						adminJS = strings.Replace(adminJS, deployCommandAvailablePlaceholder, strconv.FormatBool(deployCommandAvailable), 1)
 						html = strings.Replace(html,
 							bodyClosingTag,
-							jsOpeningTag+adminJS+jsClosingTag+bodyClosingTag,
+							jsOpeningTag+contentDialogJS+configuredAdminJS+jsClosingTag+bodyClosingTag,
 							1)
 						html = strings.Replace(html,
 							bodyClosingTag,
@@ -95,22 +114,28 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					_, err = writer.Write(data)
 				}
 				check(err)
+			} else if withDrafts && path == "/"+draftsDirName+"/" {
+				http.Redirect(writer, request, "/", http.StatusFound)
 			} else {
 				println(" - [warning] file does not exist: " + filePath)
 			}
 		}
 	})
-	if admin || watch != nil {
+	if withDrafts {
 		mux.HandleFunc("/content-errors", func(writer http.ResponseWriter, request *http.Request) {
 			writeJSON(writer, append([]string{}, currentContentErrors()...))
 		})
-	}
-	if admin || watch != nil {
+		mux.HandleFunc("GET /draft-list", func(writer http.ResponseWriter, request *http.Request) {
+			if admin {
+				refreshServedSite(config, resLoader)
+			}
+			writeJSON(writer, currentDraftList(config))
+		})
 		mux.HandleFunc("GET /clean-up", func(writer http.ResponseWriter, request *http.Request) {
 			writeJSON(writer, append([]leftoverMedia{}, listLeftoverMedia()...))
 		})
 		mux.HandleFunc("GET /clean-up/files", func(writer http.ResponseWriter, request *http.Request) {
-			files := listLeftoverMediaFiles(request.URL.Query().Get("type"), request.URL.Query().Get("id"), config)
+			files := listLeftoverMediaFiles(contentRefOf(request), request.URL.Query().Get("draft") == "true", config)
 			if len(files) == 0 {
 				http.Error(writer, noLeftoverMediaMessage, http.StatusConflict)
 				return
@@ -119,7 +144,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 		})
 		// other sites can make the browser send a POST request, but not a DELETE one
 		mux.HandleFunc("DELETE /clean-up", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
-			if !deleteLeftoverMedia(request.URL.Query().Get("type"), request.URL.Query().Get("id")) {
+			if !deleteLeftoverMedia(contentRefOf(request), request.URL.Query().Get("draft") == "true") {
 				http.Error(writer, noLeftoverMediaMessage, http.StatusConflict)
 				return
 			}
@@ -127,51 +152,74 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 		}))
 	}
 	if admin {
-		mux.HandleFunc("/admin-create", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
-			if request.Method == http.MethodPost {
-				ceType := request.URL.Query().Get("type")
-				ceId := request.URL.Query().Get("id")
-				if ceId == "" {
-					http.Error(writer, "ID is required", http.StatusBadRequest)
-					return
-				} else if err := validateContentId(ceId); err != nil {
+		regenerateServedSite := func() []string {
+			clearParserCache()
+			return regenerate(config, resLoader)
+		}
+		contentHandler := func(handler http.HandlerFunc) http.HandlerFunc {
+			return oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
+				if !isServedSiteCurrent(config) {
+					clearParserCache()
+				}
+				handler(writer, request)
+			})
+		}
+		mux.HandleFunc("/admin-create", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodPost {
+				return
+			}
+			ref, draft := contentRefOf(request), request.URL.Query().Get("draft") == "true"
+			if ref.ceType == UndefinedContentEntityType {
+				http.Error(writer, "type must be either post or page", http.StatusBadRequest)
+				return
+			}
+			if ref.id == "" {
+				http.Error(writer, "ID is required", http.StatusBadRequest)
+				return
+			}
+			if err := validateContentId(ref.id); err != nil {
+				http.Error(writer, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := createContent(ref, draft, config, resLoader); err != nil {
+				contentChangeErrorResponse(writer, err)
+				return
+			}
+			regenerate(config, resLoader)
+			writer.Header().Set("Location", contentPath(ref))
+			writer.WriteHeader(http.StatusCreated)
+		}))
+		mux.HandleFunc("POST /admin-publish", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			ref := contentRefOf(request)
+			newId := cmp.Or(request.URL.Query().Get("newId"), ref.id)
+			if newId != ref.id {
+				if err := validateContentId(newId); err != nil {
 					http.Error(writer, err.Error(), http.StatusBadRequest)
 					return
-				} else {
-					mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
-					if fileExists(mdContentFilePath) {
-						http.Error(writer, "already exists", http.StatusConflict)
-						return
-					} else {
-						content := "---\n"
-						if ceType == "post" {
-							content += fmt.Sprintf("date: %s\n", time.Now().Format(time.DateOnly))
-							content += fmt.Sprintf("time: %s\n", time.Now().Format(time.TimeOnly))
-						}
-						content += "title: New " + ceType + " title\n"
-						content += "\n---\n\n"
-						content += "New " + ceType + " content\n\n"
-						content += "{media}"
-						writeDataToFile(mdContentFilePath, []byte(content))
-						if update := updateSiteIfValid(config, resLoader); len(update.errs) > 0 {
-							deleteFile(mdContentFilePath)
-							contentErrorResponse(writer, "nothing can be created until the content errors are fixed", update.errs)
-							return
-						}
-						redirectURI := fmt.Sprintf("/%s/%s%s", ceType, ceId, contentFileExtension)
-						writer.Header().Set("Location", redirectURI)
-						writer.WriteHeader(http.StatusCreated)
-					}
 				}
 			}
+			changes, err := publishDraft(ref, newId, config, resLoader, regenerateServedSite)
+			if err != nil {
+				contentChangeErrorResponse(writer, err)
+				return
+			}
+			writeJSON(writer, changes)
 		}))
-		mux.HandleFunc("/admin-edit", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
-			ceType := request.URL.Query().Get("type")
-			ceId := request.URL.Query().Get("id")
-			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
+		mux.HandleFunc("POST /admin-unpublish", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			if err := unpublishContent(contentRefOf(request), config, resLoader, regenerateServedSite); err != nil {
+				contentChangeErrorResponse(writer, err)
+				return
+			}
+			writer.WriteHeader(http.StatusNoContent)
+		}))
+		mux.HandleFunc("/admin-edit", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			ref, draft, ok := existingContent(writer, request)
+			if !ok {
+				return
+			}
+			filePath := markdownFilePath(ref, draft)
 			if request.Method == http.MethodGet {
-				mdContent := readDataFromFile(mdContentFilePath)
-				_, err := writer.Write(mdContent)
+				_, err := writer.Write(readDataFromFile(filePath))
 				check(err)
 			} else if request.Method == http.MethodPost {
 				body, err := io.ReadAll(request.Body)
@@ -180,83 +228,56 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					http.Error(writer, "Failed to read request body", http.StatusInternalServerError)
 					return
 				}
-				writeDataToFile(mdContentFilePath, body)
-				if update := updateSite(config, resLoader); !update.shows(contentRef{contentEntityTypeFromString(ceType), ceId}) {
-					contentErrorResponse(writer, "changes are saved, but only show up once the content errors are fixed", update.errs)
+				writeDataToFile(filePath, body)
+				view := siteViewAll
+				if !draft {
+					view = requestedSiteView(request)
+				}
+				if update := updateSite(config, resLoader); !update.shows(ref, view) {
+					contentErrorResponse(writer, "changes are saved, but only show up once the content errors are fixed", currentContentErrors())
 					return
 				}
-				contentFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, ceType, os.PathSeparator, ceId+contentFileExtension)
-				if contentEntityTypeFromString(ceType) == Page && ceId == config.homePage {
-					contentFilePath = fmt.Sprintf("%s%c%s", deployDirName, os.PathSeparator, indexPageFileName)
+				contentFilePath := deployDirName + contentLink(ref, config)
+				if strings.HasSuffix(contentFilePath, "/") {
+					contentFilePath += indexPageFileName
 				}
-				content := readDataFromFile(contentFilePath)
-				content = content[strings.Index(string(content), mainOpeningTag)+len(mainOpeningTag):]
-				content = content[:strings.Index(string(content), mainClosingTag)]
+				content, _ := readSiteFile(contentFilePath, view)
+				_, content, _ = bytes.Cut(content, []byte(mainOpeningTag))
+				content, _, _ = bytes.Cut(content, []byte(mainClosingTag))
 				_, err = writer.Write(content)
 				check(err)
 			}
 		}))
-		mux.HandleFunc("/admin-delete", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
-			ceType := request.URL.Query().Get("type")
-			ceId := request.URL.Query().Get("id")
-			mdContentFilePath := fmt.Sprintf("%s%c%s", ceType+"s", os.PathSeparator, ceId+markdownFileExtension)
-			if fileExists(mdContentFilePath) {
-				if linking := contentLinkingTo(contentRef{contentEntityTypeFromString(ceType), ceId}, config, resLoader); len(linking) > 0 {
-					data, err := json.Marshal(linking)
-					check(err)
-					writer.Header().Set("Content-Type", "application/json")
-					writer.WriteHeader(http.StatusConflict)
-					_, err = writer.Write(data)
-					check(err)
-					return
+		mux.HandleFunc("/admin-delete", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			err := deleteContent(contentRefOf(request), config, resLoader, func() []string {
+				// other errors don't keep the site from being updated
+				if update := updateSite(config, resLoader); update.waiting {
+					return update.errs
 				}
-				// ==================================================
-				// delete the markdown file
-				// ==================================================
-				deleteFile(mdContentFilePath)
-				update := updateSite(config, resLoader)
-				// ==================================================
-				// delete the content file
-				// ==================================================
-				contentFilePath := fmt.Sprintf("%s%c%s%c%s", deployDirName, os.PathSeparator, ceType, os.PathSeparator, ceId+contentFileExtension)
-				deleteIfExists(contentFilePath)
-				// ==================================================
-				// delete the media directory
-				// ==================================================
-				mediaDirPath := fmt.Sprintf("%s%c%s%c%s%c%s", deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, ceType, os.PathSeparator, ceId)
-				deleteIfExists(mediaDirPath)
-				// ==================================================
-				if update.waiting {
-					contentErrorResponse(writer, ceType+"/"+ceId+" is deleted, but the site was not regenerated because of content errors", update.errs)
-					return
-				}
-				writer.WriteHeader(http.StatusNoContent)
-			} else {
-				http.Error(writer, "Not found: "+ceType+"/"+ceId, http.StatusNotFound)
+				return nil
+			})
+			if err != nil {
+				contentChangeErrorResponse(writer, err)
 				return
 			}
+			writer.WriteHeader(http.StatusNoContent)
 		}))
-		mux.HandleFunc("/admin-media", oneAtATime(func(writer http.ResponseWriter, request *http.Request) {
-			typeParam := request.URL.Query().Get("type")
-			isShared := typeParam == sharedMediaDirName
-			var ceType contentEntityType
-			var ceId string
-			var mediaDirPath string
-			if isShared {
-				mediaDirPath = fmt.Sprintf("%s%c%s%c%s",
-					deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
-			} else {
-				ceType = contentEntityTypeFromString(typeParam)
-				ceId = request.URL.Query().Get("id")
-				mediaDirPath = fmt.Sprintf("%s%c%s%c%s%c%s",
-					deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator,
-					strings.ToLower(ceType.String()), os.PathSeparator, ceId)
+		mux.HandleFunc("/admin-media", contentHandler(func(writer http.ResponseWriter, request *http.Request) {
+			isShared := request.URL.Query().Get("type") == sharedMediaDirName
+			mediaDir := sharedMediaPath()
+			var ref contentRef
+			if !isShared {
+				var draft, ok bool
+				if ref, draft, ok = existingContent(writer, request); !ok {
+					return
+				}
+				mediaDir = mediaDirPath(ref, draft)
 			}
 			listMediaFn := func() {
 				if isShared {
 					listSharedMediaResponse(writer, listSharedMedia(), config, resLoader)
 				} else {
-					listMediaResponse(writer, listAllMedia(ceType, ceId, nil), ceType, ceId, config, resLoader)
+					listMediaResponse(writer, listAllMedia(ref.ceType, ref.id, nil), ref.ceType, ref.id, config, resLoader)
 				}
 			}
 			mediaChanged := false
@@ -285,8 +306,8 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 							http.Error(writer, "Failed to process uploaded media file: "+err.Error(), http.StatusInternalServerError)
 							return
 						}
-						createDirIfNotExists(mediaDirPath)
-						mediaFilePath := fmt.Sprintf("%s%c%s", mediaDirPath, os.PathSeparator, upMediaFileHeader.Filename)
+						createDirIfNotExists(mediaDir)
+						mediaFilePath := fmt.Sprintf("%s%c%s", mediaDir, os.PathSeparator, upMediaFileHeader.Filename)
 						mediaFile, err := os.Create(mediaFilePath)
 						defer closeFile(mediaFile)
 						if err == nil {
@@ -315,10 +336,10 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					http.Error(writer, "file name is required", http.StatusBadRequest)
 					return
 				}
-				if dirExists(mediaDirPath) {
-					mediaFileNames, err := listFilesByExt(mediaDirPath, videoFileExtensions...)
+				if dirExists(mediaDir) {
+					mediaFileNames, err := listFilesByExt(mediaDir, videoFileExtensions...)
 					if err == nil {
-						imageFileNames, err := listFilesByExt(mediaDirPath, imageFileExtensions...)
+						imageFileNames, err := listFilesByExt(mediaDir, imageFileExtensions...)
 						if err == nil {
 							mediaFileNames = append(mediaFileNames, imageFileNames...)
 						}
@@ -331,7 +352,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					var removeMediaFileNames []string
 					for _, mediaFileName := range mediaFileNames {
 						if mediaFileName == fileName || imageOfThumbnail(mediaFileName) == fileName {
-							mediaFilePath := fmt.Sprintf("%s%c%s", mediaDirPath, os.PathSeparator, mediaFileName)
+							mediaFilePath := fmt.Sprintf("%s%c%s", mediaDir, os.PathSeparator, mediaFileName)
 							err := os.Remove(mediaFilePath)
 							if err != nil {
 								printErr(err)
@@ -343,7 +364,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 					}
 					if len(removeValuesFromSlice(mediaFileNames, removeMediaFileNames...)) == 0 {
 						// fails if there are other files in the dir, which is exactly what is needed here
-						_ = os.Remove(mediaDirPath)
+						_ = os.Remove(mediaDir)
 					}
 					writer.WriteHeader(http.StatusResetContent)
 					listMediaFn()
@@ -354,7 +375,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 				if isShared {
 					clearParserCache()
 				} else {
-					removeContentEntityFromCache(ceType, ceId+markdownFileExtension)
+					removeContentEntityFromCache(ref.ceType, ref.id+markdownFileExtension)
 				}
 				regenerate(config, resLoader)
 			}
@@ -465,6 +486,60 @@ func oneAtATime(handler http.HandlerFunc) http.HandlerFunc {
 
 func contentErrorResponse(writer http.ResponseWriter, message string, errs []string) {
 	http.Error(writer, formatContentErrors(message, errs), http.StatusUnprocessableEntity)
+}
+
+func contentRefOf(request *http.Request) contentRef {
+	return contentRef{contentEntityTypeFromString(request.URL.Query().Get("type")), request.URL.Query().Get("id")}
+}
+
+func requestedSiteView(request *http.Request) siteView {
+	if cookie, err := request.Cookie(siteViewCookieName); err == nil && cookie.Value == string(siteViewPublished) {
+		return siteViewPublished
+	}
+	return siteViewAll
+}
+
+// existingContent looks at the files every time, since these may have been moved by a command, or by hand.
+// If it's not clear what the request is about, it's answered with an error.
+func existingContent(writer http.ResponseWriter, request *http.Request) (ref contentRef, draft bool, ok bool) {
+	ref = contentRefOf(request)
+	switch contentStateOf(ref) {
+	case contentPublished:
+		return ref, false, true
+	case contentDraft:
+		return ref, true, true
+	case contentPublishedAndDraft:
+		http.Error(writer, sameIdError(ref), http.StatusConflict)
+	default:
+		http.Error(writer, "Not found: "+request.URL.Query().Get("type")+"/"+ref.id, http.StatusNotFound)
+	}
+	return ref, false, false
+}
+
+// linkedContentResponse is JSON, unlike other conflicts, because the browser shows the list as links.
+func linkedContentResponse(writer http.ResponseWriter, linking []linkingContent) {
+	data, err := json.Marshal(linking)
+	check(err)
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(http.StatusConflict)
+	_, err = writer.Write(data)
+	check(err)
+}
+
+func contentChangeErrorResponse(writer http.ResponseWriter, err error) {
+	if linked := (contentLinkedError{}); errors.As(err, &linked) {
+		linkedContentResponse(writer, linked.linking)
+		return
+	}
+	if mistakes := (contentMistakesError{}); errors.As(err, &mistakes) {
+		contentErrorResponse(writer, mistakes.message, mistakes.errs)
+		return
+	}
+	status := http.StatusConflict
+	if errors.Is(err, errContentMissing) {
+		status = http.StatusNotFound
+	}
+	http.Error(writer, err.Error(), status)
 }
 
 func listMediaResponse(writer http.ResponseWriter, mediaFileNames []string, ceType contentEntityType, ceId string, config appConfig, resLoader resourceLoader) {

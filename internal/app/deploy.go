@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+type deployOptions struct {
+	source      string
+	destination string
+	exclude     []string
+	deleteOnly  bool
+}
+
 // buildDeployOptions returns the ordered rsync deploy stages: one stage per content dir
 // (ordered so that content that is linked to uploads before the content that links to it,
 // avoiding broken links mid-deploy), followed by a catch-all stage for everything else

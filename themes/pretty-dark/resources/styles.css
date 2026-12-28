@@ -855,7 +855,8 @@ body.admin-shared-media-open > #admin-shared-media-panel {
 }
 
 #admin-shared-media-panel > header,
-#clean-up-panel header {
+#clean-up-panel header,
+#content-dialog header {
     flex: 0 0 auto;
     color: #777;
     font-weight: bold;
@@ -866,7 +867,8 @@ body.admin-shared-media-open > #admin-shared-media-panel {
 }
 
 #admin-shared-media-panel > header .title,
-#clean-up-panel header .title {
+#clean-up-panel header .title,
+#content-dialog header .title {
     flex: 1;
     color: #999;
 }
@@ -973,6 +975,7 @@ body .admin-create .admin-btn i,
 }
 
 .admin-controls .admin-btn,
+#content-dialog .change-id,
 header .links a.admin-link {
     color: #cc0000;
     &:hover {
@@ -980,8 +983,149 @@ header .links a.admin-link {
     }
 }
 
+/* small enough for all buttons to fit on one line, even with "Deploying..." */
 .admin-controls .admin-btn {
-    font-size: 1.2rem;
+    font-size: 1.1rem;
+}
+
+#view-switch {
+    display: flex;
+    border: 2px solid #cc0000;
+    border-radius: 4px;
+}
+
+/* there are no other buttons with --watch-reload */
+#view-switch:only-child {
+    flex-grow: 1;
+}
+
+#view-switch .admin-btn {
+    border: none;
+    border-radius: 0;
+}
+
+#view-switch .admin-btn + .admin-btn {
+    border-left: 2px solid #cc0000;
+}
+
+#view-switch:not(:only-child) .admin-btn i {
+    margin: 0;
+}
+
+#view-switch .admin-btn.selected,
+#view-switch .admin-btn.selected:hover {
+    background-color: #cc0000;
+    color: #fff;
+    cursor: default;
+}
+
+header .links span.draft-state {
+    color: #555;
+}
+
+/* on hover, the eye shows the state that a click leads to */
+header .links a.draft-state.draft:hover i:before {
+    content: '\f06e';
+}
+
+header .links a.draft-state.published:hover i:before {
+    content: '\f070';
+}
+
+#draft-pages {
+    margin-top: 1em;
+    color: #999;
+    overflow-wrap: anywhere;
+}
+
+#draft-pages a {
+    color: #FF9C57;
+}
+
+#content-dialog {
+    width: 40em;
+    max-width: calc(100vw - 2em);
+    max-height: calc(100vh - 2em);
+    box-sizing: border-box;
+    padding: 0;
+    border: 2px solid #555;
+    border-radius: 4px;
+    background-color: #2b2b2b;
+    color: #bababa;
+    font-family: SourceCodePro, monospace;
+}
+
+#content-dialog::backdrop {
+    background-color: rgba(0, 0, 0, 0.7);
+}
+
+#content-dialog form {
+    margin: 0;
+}
+
+#content-dialog .content {
+    display: flex;
+    flex-direction: column;
+    row-gap: 1em;
+    padding: 1em;
+}
+
+#content-dialog .content-id {
+    display: flex;
+    align-items: center;
+    column-gap: 1ch;
+}
+
+#content-dialog .content-id input {
+    min-width: 0;
+    font: inherit;
+}
+
+#content-dialog .locked-id {
+    flex: 1;
+    color: #fff;
+    overflow-wrap: anywhere;
+}
+
+#content-dialog .change-id {
+    border-color: #cc0000;
+    font-size: 1rem;
+}
+
+#content-dialog .as-draft label {
+    display: flex;
+    align-items: center;
+    column-gap: 1ch;
+}
+
+#content-dialog .as-draft input {
+    flex: none;
+    margin: 0;
+}
+
+#content-dialog .as-draft .hint {
+    margin-top: 0.5em;
+    color: #999;
+    font-size: 0.8em;
+}
+
+#content-dialog .error {
+    color: #ff0000;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    &:empty {
+        display: none;
+    }
+}
+
+#content-dialog .admin-controls {
+    margin: 0;
+    padding: 1em;
+    border-top: 2px dashed #555;
+}
+
+#content-dialog .admin-btn:focus-visible {
+    outline: 2px solid #FF9C57;
 }
 
 body:has(#clean-up-panel) {
@@ -1169,6 +1313,11 @@ body:has(#clean-up-panel) {
 
 .error-bar .hint + ul {
     margin-top: 0.5em;
+}
+
+.error-bar ul + .hint,
+.link-bar ul + .hint {
+    margin-top: 1em;
 }
 
 .link-bar ul {

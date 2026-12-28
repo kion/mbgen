@@ -32,14 +32,25 @@ function renderCleanUpBar(leftovers) {
     if (closedDirs.length === dirs.length) {
         return;
     }
-    const barEl = addStickyBar('error-bar clean-up-bar',
-        'Orphaned Media Files',
-        'The site can\'t be generated or deployed until the following get cleaned up:',
-        function() {
-            sessionStorage.setItem(closedCleanUpKey, JSON.stringify(dirs));
-            barEl.remove();
-        });
-    const listEl = barEl.getElementsByTagName('ul')[0];
+    const barEl = addStickyBar('error-bar clean-up-bar', 'Orphaned Media Files', function() {
+        sessionStorage.setItem(closedCleanUpKey, JSON.stringify(dirs));
+        barEl.remove();
+    });
+    addCleanUpList(barEl, 'The site can\'t be generated or deployed until the following get cleaned up:',
+        leftovers.filter(function(leftover) {
+            return !leftover.draft;
+        }));
+    addCleanUpList(barEl, 'These belong to drafts that no longer exist:',
+        leftovers.filter(function(leftover) {
+            return leftover.draft;
+        }));
+}
+
+function addCleanUpList(barEl, hint, leftovers) {
+    if (!leftovers.length) {
+        return;
+    }
+    const listEl = addBarList(barEl, hint);
     leftovers.forEach(function(leftover) {
         const itemEl = document.createElement('li');
         itemEl.append(leftover.dir);
@@ -63,7 +74,7 @@ function addCleanUpButton(itemEl, className, title, icon, onClick) {
 }
 
 function leftoverMediaQuery(leftover) {
-    return '?type=' + leftover.type + '&id=' + encodeURIComponent(leftover.id);
+    return '?type=' + leftover.type + '&id=' + encodeURIComponent(leftover.id) + (leftover.draft ? '&draft=true' : '');
 }
 
 function reviewLeftoverMedia(leftover) {

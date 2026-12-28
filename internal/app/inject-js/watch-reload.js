@@ -6,6 +6,8 @@ let ws;
 
 (function() {
     initWebSocket();
+    renderViewSwitch();
+    renderStateIcons();
 })();
 
 function initWebSocket() {
@@ -58,7 +60,7 @@ function initWebSocket() {
                 if (!single && msg.op === 'create') {
                     location.reload();
                 } else {
-                    const exactSingle = single && uri.startsWith('/' + msg.type + '/' + msg.id);
+                    const exactSingle = single && uri === '/' + msg.type + '/' + msg.id + '.html';
                     const removed = msg.op === 'delete' || msg.op === 'rename';
                     if (exactSingle && removed) {
                         location.href = '/';
@@ -87,10 +89,12 @@ function reloadEntry(type, id, removed, exactSingle, ceEl) {
                     lDoc.documentElement.innerHTML = xhr.responseText;
                     const lMainEl = lDoc.getElementsByTagName('main')[0];
                     if (!exactSingle) {
-                        const lHeaderEl = lMainEl.getElementsByTagName('header')[0];
+                        const lEntryEl = lMainEl.getElementsByClassName('content-entry')[0]; // other themes may not have it
+                        const lHeaderEl = lEntryEl ? ensureContentEntryHeaderEl(lEntryEl) : lMainEl.getElementsByTagName('header')[0];
                         lHeaderEl.innerHTML += '<span class="links"><a href="/' + typeIdPath + '.html" class="permalink"><i class="fa-solid fa-link"></i></a></span>';
                     }
                     ceEl.outerHTML = lMainEl.innerHTML;
+                    renderStateIcons();
                 } else {
                     console.error('failed to reload content for: ' + typeIdPath);
                 }

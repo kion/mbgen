@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1218,6 +1219,21 @@ func TestCollapseBlankLines(t *testing.T) {
 			expected: "<pre class=\"language-go\">foo\n\nbar</pre>\n<p>x</p>\n",
 		},
 		{
+			name:     "removes the indentation after a blank line only",
+			input:    "<ul>\n  <li>a</li>\n\n  <li>b</li>\n  <li>c</li>\n</ul>",
+			expected: "<ul>\n  <li>a</li>\n<li>b</li>\n  <li>c</li>\n</ul>",
+		},
+		{
+			name:     "blank lines at the start and the end",
+			input:    "\n\n<p>a</p>\n \n  ",
+			expected: "\n<p>a</p>\n",
+		},
+		{
+			name:     "keeps trailing spaces and Windows line breaks",
+			input:    "<p>a</p>  \n  \r\n\r\n<p>b</p>",
+			expected: "<p>a</p>  \n  \r\n\r\n<p>b</p>",
+		},
+		{
 			name:     "empty input",
 			input:    "",
 			expected: "",
@@ -1230,6 +1246,23 @@ func TestCollapseBlankLines(t *testing.T) {
 				t.Errorf("collapseBlankLines mismatch:\ninput:    %q\nexpected: %q\ngot:      %q", tc.input, tc.expected, got)
 			}
 		})
+	}
+}
+
+func TestCollapseBlankLinesMatchesRegexp(t *testing.T) {
+	blankLines := regexp.MustCompile(`\n[ \t]*(?:\n[ \t]*)+`)
+	// no `<pre>`, since these blocks are left out before
+	parts := []string{"\n", "\n", "\n", " ", "\t", "\r", "a", "é", "<", "<p>"}
+	random := rand.New(rand.NewSource(1))
+	for range 20000 {
+		var html strings.Builder
+		for range random.Intn(25) {
+			html.WriteString(parts[random.Intn(len(parts))])
+		}
+		expected := blankLines.ReplaceAllString(html.String(), "\n")
+		if got := string(collapseBlankLines([]byte(html.String()))); got != expected {
+			t.Fatalf("%q: expected %q, got %q", html.String(), expected, got)
+		}
 	}
 }
 
@@ -1970,7 +2003,7 @@ func TestLinksToListPages(t *testing.T) {
 		return "---\ndate: " + date + "\n" + header + "---\n\n" + body
 	}
 	config := newTestSite(t, map[string]string{
-		"posts/a.md": post("2026-01-01", "", "#used, #unused, [**x**]({%tag:Unused%} \"title\"), [y](/tags/used/), [z](https://example.com/tags/unused/#top)"),
+		"posts/a.md": post("2026-01-01", "", "#used, #unused, [**x**]({%tag:Unused%} \"title\"), [y](/tags/used/), [z](https://example.com/tags/unused/#top), [w](http://example.com/tags/unused/), [v](../tags/unused/), [u](../tags/used/)"),
 		"posts/b.md": post("2026-01-02", "tags:\n  - Used\n  - Тег\ncollections:\n  Coll:\n    - Item 1\n",
 			"#Тег [c](/collections/coll/) [i](/collections/coll/item-1/index.html) [n](/collections/coll/item-2/) [m](/collections/none/)"),
 		"posts/c.md": post("2026-01-03", "", "[idx](/tags/) [idx](/collections/) [p](/tags/used/2.html) [p](/tags/unused/2.html) [other](https://example.org/tags/unused/) [file](/tags/unused/x.txt) `<a href=\"/tags/unused/\">code</a>`"),
@@ -1981,7 +2014,7 @@ func TestLinksToListPages(t *testing.T) {
 	if errs := generateSite(config); len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	aBody := `<p><a href="/tags/used/">#used</a>, #unused, <strong>x</strong>, <a href="/tags/used/">y</a>, z</p>`
+	aBody := `<p><a href="/tags/used/">#used</a>, #unused, <strong>x</strong>, <a href="/tags/used/">y</a>, z, w, v, <a href="../tags/used/">u</a></p>`
 	for path, expected := range map[string]string{
 		"deploy/post/a.html":                aBody,
 		"deploy/index.html":                 aBody,

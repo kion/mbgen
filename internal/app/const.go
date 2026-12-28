@@ -3,11 +3,12 @@ package app
 import (
 	_ "embed"
 	"regexp"
+	"slices"
 	"time"
 )
 
 const (
-	appVersion                                  = "2.0.12"
+	appVersion                                  = "2.1.0"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -38,6 +39,7 @@ const (
 	markdownPagesDirName                        = "pages"
 	markdownPostsDirName                        = "posts"
 	markdownFileExtension                       = ".md"
+	draftsDirName                               = "drafts"
 	mediaDirName                                = "media"
 	sharedMediaDirName                          = "shared"
 	deployDirName                               = "deploy"
@@ -103,6 +105,11 @@ const (
 	commandCleanupTargetSearch                  = "search"
 	commandCleanupTargetMedia                   = "media"
 	commandCleanupOptionDryRun                  = "--dry-run"
+	commandCreateOptionDraft                    = "--draft"
+	commandDeleteOptionYes                      = "--yes"
+	commandListOptionPostsOnly                  = "--posts-only"
+	commandListOptionPagesOnly                  = "--pages-only"
+	commandListOptionDraftsOnly                 = "--drafts-only"
 	commandServeOptionAdmin                     = "--admin"
 	commandServeOptionWatchReload               = "--watch-reload"
 	commandThemeActionActivate                  = "activate"
@@ -125,6 +132,8 @@ const (
 	mainOpeningTag                              = "<main>"
 	mainClosingTag                              = "</main>"
 	deployCommandAvailablePlaceholder           = ":@@@:deploy-command-available:@@@:"
+	siteViewPlaceholder                         = ":@@@:site-view:@@@:"
+	siteViewCookieName                          = "mbgen-site-view"
 	errPostDateMissing                          = "missing date, which is required for feed generation"
 	invalidDateErrorPrefix                      = "invalid date "
 )
@@ -142,6 +151,7 @@ var (
 	imageFileExtensions                  = /* const */ []string{".jpg", ".jpeg", ".png", ".gif"}
 	thumbImageFileExtensions             = /* const */ []string{".jpg", ".jpeg", ".png"}
 	videoFileExtensions                  = /* const */ []string{".mp4", ".mkv", ".mov"}
+	mediaFileExtensions                  = /* const */ slices.Concat(imageFileExtensions, videoFileExtensions)
 	metaDataPlaceholderRegexp            = /* const */ regexp.MustCompile(`(?s)^---.*?---`)
 	linkDirectiveRegexp                  = /* const */ regexp.MustCompile(`{%\s*(?:page|post|tag|search)\b[^{}]*%}`)
 	whitespacePlaceholderRegexp          = /* const */ regexp.MustCompile(`\s+`)
@@ -161,10 +171,6 @@ var (
 	// a collection directive on its own line gets wrapped in a <p> element by markdown rendering
 	// — the wrapper must be stripped along with the placeholder (a <section> inside a <p> is invalid HTML)
 	collectionDirectiveWrappedPlaceholderRegexp = /* const */ regexp.MustCompile(`<p>\s*:@@@:collection:([^:\s]+):@@@:\s*</p>`)
-	// blankLineRunRegexp matches a newline followed by one or more additional
-	// whitespace-only lines; used to collapse runs of blank/whitespace-only
-	// lines produced by Go-template conditionals into a single newline
-	blankLineRunRegexp = /* const */ regexp.MustCompile(`\n[ \t]*(?:\n[ \t]*)+`)
 	// preRegexp matches `<pre>...</pre>` blocks whose inner whitespace is significant
 	// (e.g. fenced code blocks rendered by goldmark) and must be left untouched
 	preRegexp                        = /* const */ regexp.MustCompile(`(?is)<pre\b[^>]*>.*?</\s*pre\s*>`)
@@ -177,8 +183,10 @@ var (
 	brTagRegexp                      = /* const */ regexp.MustCompile(`<br\s*/?>`)
 	hashTagRegex                     = /* const */ regexp.MustCompile(`^#[\p{L}\d][\p{L}\d_-]*`)
 	numericEntityRegexp              = /* const */ regexp.MustCompile(`^#(\d+|[xX][\da-fA-F]+);`)
+	hrefRegexp                       = /* const */ regexp.MustCompile(`(?:^|\s)href\s*=\s*["']([^"']*)["']`)
 	linkRegexp                       = /* const */ regexp.MustCompile(`(?s)<a href="([^"]*)"[^>]*>(.*?)</a>`)
 	addressRegexp                    = /* const */ regexp.MustCompile(`(?:href|src)="([^"]*)"`)
+	htmlCommentRegexp                = /* const */ regexp.MustCompile(`(?s)<!--.*?-->`)
 	mediaPathRegexp                  = /* const */ regexp.MustCompile(`^/` + mediaDirName + `/(page|post)/([^/]+)/`)
 	contentPathRegexp                = /* const */ regexp.MustCompile(`^/(page|post)/([^/]+)\.html$`)
 	relativeURLHrefRegexp            = /* const */ regexp.MustCompile(`href="(/[^"]*)"`)
@@ -204,6 +212,12 @@ var contentErrorsJS string
 
 //go:embed inject-js/clean-up.js
 var cleanUpJS string
+
+//go:embed inject-js/drafts.js
+var draftsJS string
+
+//go:embed inject-js/content-dialog.js
+var contentDialogJS string
 
 //go:embed inject-js/search.js
 var searchJS string

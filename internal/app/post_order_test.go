@@ -79,6 +79,21 @@ func TestPostOrder(t *testing.T) {
 	}
 }
 
+func TestPostsWithIdsThatStartTheSame(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/2026-01-01.md":   datePrefix + "Text",
+		"posts/2026-01-01-2.md": datePrefix + "Text",
+		"posts/2026-01-01_3.md": datePrefix + "Text",
+		"posts/2026-01-02.md":   datePrefix + "Text",
+	})
+	for _, config.sortPostsBy = range []string{sortByFileName, sortByDateTime} {
+		config.sortPostsOrder = sortOrderDesc
+		requireIds(t, parsePosts(config, getResourceLoader(config), nil, false), "2026-01-02", "2026-01-01_3", "2026-01-01-2", "2026-01-01")
+		config.sortPostsOrder = sortOrderAsc
+		requireIds(t, parsePosts(config, getResourceLoader(config), nil, false), "2026-01-01", "2026-01-01-2", "2026-01-01_3", "2026-01-02")
+	}
+}
+
 func TestFeedsStartWithNewestPost(t *testing.T) {
 	config := newTestSite(t, map[string]string{
 		"posts/a.md": "---\ndate: 2026-01-03\ntitle: Post-Newest\n---\n\nText",

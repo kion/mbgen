@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -45,6 +46,48 @@ var (
 		"normalizeURIString": normalizeURIString,
 	}
 )
+
+type templateIncludeType int
+
+const (
+	UndefinedTemplateIncludeType templateIncludeType = iota
+	Template
+	Content
+)
+
+func (t templateIncludeType) String() string {
+	switch t {
+	case Template:
+		return "Template"
+	case Content:
+		return "Content"
+	}
+	panic("Undefined Template Include Type")
+}
+
+type templateIncludeLevel int
+
+const (
+	UndefinedTemplateIncludeLevel templateIncludeLevel = iota
+	Global
+	Theme
+)
+
+func (t templateIncludeLevel) String() string {
+	switch t {
+	case Global:
+		return "global"
+	case Theme:
+		return "theme"
+	}
+	panic("Unknown Template Include Level")
+}
+
+type templateInclude struct {
+	includeType templateIncludeType
+	placeholder string
+	fileName    string
+}
 
 // clearTemplateCaches must precede every site update:
 // include files may change while the site is being served.
@@ -280,17 +323,31 @@ func readTemplateFile(templateFileName string, resLoader resourceLoader) (string
 	return string(templateMarkupBytes), err
 }
 
+// readIncludeFile returns nothing for a file that can't be read, since no page contains its text either.
+func readIncludeFile(path string) []byte {
+	content, _ := os.ReadFile(path)
+	return content
+}
+
+func includeDirs(config appConfig) []string {
+	return []string{includeDirName, themeIncludeDir(config)}
+}
+
+func themeIncludeDir(config appConfig) string {
+	themeName := config.theme
+	if strings.ContainsRune(themeName, os.PathSeparator) {
+		themePathSegments := strings.Split(themeName, string(os.PathSeparator))
+		themeName = themePathSegments[len(themePathSegments)-1]
+	}
+	return filepath.Join(includeDirName, themeName)
+}
+
 func getIncludeFilePath(includeFileName string, level templateIncludeLevel, config appConfig) string {
 	var includeFilePath string
 	if Global == level {
 		includeFilePath = fmt.Sprintf("%s%c%s", includeDirName, os.PathSeparator, includeFileName)
 	} else if Theme == level {
-		themeName := config.theme
-		if strings.ContainsRune(themeName, os.PathSeparator) {
-			themePathSegments := strings.Split(themeName, string(os.PathSeparator))
-			themeName = themePathSegments[len(themePathSegments)-1]
-		}
-		includeFilePath = fmt.Sprintf("%s%c%s%c%s", includeDirName, os.PathSeparator, themeName, os.PathSeparator, includeFileName)
+		includeFilePath = filepath.Join(themeIncludeDir(config), includeFileName)
 	} else {
 		panic("invalid template include level for: " + includeDirName)
 	}

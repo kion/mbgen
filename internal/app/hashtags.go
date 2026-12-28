@@ -56,13 +56,6 @@ func (hashtagParser) Parse(_ ast.Node, block text.Reader, _ parser.Context) ast.
 	return node
 }
 
-func isPartOfAddressOrEntity(before []byte, hash []byte) bool {
-	word := before[bytes.LastIndexAny(before, " \t\r\n()[]<>")+1:]
-	// not every address is recognized as a link (e.g. a quoted one)
-	return bytes.Contains(word, []byte("://")) ||
-		bytes.HasSuffix(word, []byte("&")) && numericEntityRegexp.Match(hash)
-}
-
 type hashtagTransformer struct{}
 
 func (hashtagTransformer) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
@@ -86,6 +79,13 @@ func (hashtagTransformer) Transform(doc *ast.Document, _ text.Reader, _ parser.C
 		parent := hashtag.Parent()
 		parent.ReplaceChild(parent, hashtag, replacement)
 	}
+}
+
+func isPartOfAddressOrEntity(before []byte, hash []byte) bool {
+	word := before[bytes.LastIndexAny(before, " \t\r\n()[]<>")+1:]
+	// not every address is recognized as a link (e.g. a quoted one)
+	return bytes.Contains(word, []byte("://")) ||
+		bytes.HasSuffix(word, []byte("&")) && numericEntityRegexp.Match(hash)
 }
 
 func isInsideLink(node ast.Node) bool {

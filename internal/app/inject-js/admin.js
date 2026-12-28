@@ -4,6 +4,14 @@ const deployCommandAvailable = ":@@@:deploy-command-available:@@@:" === "true";
 const contentErrorStatusCode = 422;
 const linkedStatusCode = 409;
 
+onStateIconClick = function(entryType, entryId, draft) {
+    if (draft) {
+        adminPublish(entryType, entryId);
+    } else {
+        adminUnpublish(entryType, entryId);
+    }
+};
+
 (function() {
     renderAdmin();
 })();
@@ -13,8 +21,7 @@ function renderAdmin() {
     const home = uri === '/' || uri === '/index.html';
     const archive = !home && uri === '/archive/';
     const tags = !home && !archive && uri === '/tags/';
-    const headerEl = document.getElementsByTagName('header')[0];
-    renderAdminButtons(headerEl);
+    renderAdminButtons();
     if (!archive && !tags) {
         const mainEl = document.getElementsByTagName('main')[0];
         const contentEntryEls = mainEl.getElementsByClassName('content-entry');
@@ -29,31 +36,27 @@ function renderAdmin() {
     }
 }
 
-function renderAdminButtons(headerEl) {
-    if (headerEl.parentElement.getElementsByClassName('admin-create').length === 0) {
-        const adminCreateHtml =
-            '<section class="admin-create">' +
-            '<section class="admin-controls">' +
+function renderAdminButtons() {
+    if (!document.getElementById('admin-shared-media')) {
+        pageControls().innerHTML =
             (deployCommandAvailable
                 ? '<button class="admin-btn" id="admin-deploy"><i class="fa-solid fa-upload"></i>Deploy</button>'
                 : '') +
             '<button class="admin-btn" id="admin-shared-media"><i class="fa-solid fa-images"></i>Shared Media</button>' +
             '<button class="admin-btn" id="admin-create-page"><i class="fa-solid fa-square-plus"></i>Create New Page</button>' +
-            '<button class="admin-btn" id="admin-create-post"><i class="fa-solid fa-calendar-plus"></i>Create New Post</button>' +
-            '</section>' +
-            '</section>';
-        headerEl.outerHTML += adminCreateHtml;
+            '<button class="admin-btn" id="admin-create-post"><i class="fa-solid fa-calendar-plus"></i>Create New Post</button>';
+        renderViewSwitch();
         const adminSharedMediaBtn = document.getElementById('admin-shared-media');
         adminSharedMediaBtn.onclick = function() {
             adminSharedMedia();
         }
         const adminCreatePageBtn = document.getElementById('admin-create-page');
         adminCreatePageBtn.onclick = function() {
-            adminCreatePage();
+            adminCreate('page');
         }
         const adminCreatePostBtn = document.getElementById('admin-create-post');
         adminCreatePostBtn.onclick = function() {
-            adminCreatePost();
+            adminCreate('post');
         }
         if (deployCommandAvailable) {
             const adminDeployBtn = document.getElementById('admin-deploy');
@@ -73,39 +76,20 @@ function renderAdminButtons(headerEl) {
     }
 }
 
-// returns the content entry's own (direct child) header element, creating and prepending one if absent
-// (a page without a title renders no header, but admin controls still need one to live in);
-// a descendant search would wrongly match nested headers,
-// e.g. those of collection views embedded via the {collection:...} directive
-function ensureContentEntryHeaderEl(contentEntryEl) {
-    let headerEl = contentEntryEl.querySelector(':scope > header');
-    if (!headerEl) {
-        headerEl = document.createElement('header');
-        headerEl.className = 'title';
-        headerEl.innerHTML = '<span class="title"></span>';
-        contentEntryEl.prepend(headerEl);
-    }
-    return headerEl;
-}
-
 function renderContentEntryAdminLinks(entryType, entryId, contentEntryEl) {
-    const headerEl = ensureContentEntryHeaderEl(contentEntryEl);
-    const linksEl = headerEl.getElementsByClassName('links')[0];
-    if (!linksEl || linksEl.getElementsByClassName('admin-link').length === 0) {
+    const linksEl = ensureContentEntryLinksEl(contentEntryEl);
+    if (linksEl.getElementsByClassName('admin-edit').length === 0) {
         // render admin links only if there are no admin links already
         const adminEditHtml = '<a class="admin-link admin-edit"><i class="fa-solid fa-edit"></i></a>'
         const adminMediaHtml = '<a class="admin-link admin-media"><i class="fa-solid fa-images"></i></a>'
         const adminDeleteHtml = '<a class="admin-link admin-delete"><i class="fa-solid fa-trash-can"></i></a>'
-        if (linksEl) {
-            linksEl.innerHTML = linksEl.innerHTML + adminEditHtml + adminMediaHtml + adminDeleteHtml;
-        } else {
-            headerEl.innerHTML += '<span class="links">' + adminEditHtml + adminMediaHtml + adminDeleteHtml + '</span>';
-        }
+        linksEl.innerHTML += adminEditHtml + adminMediaHtml + adminDeleteHtml;
     }
     registerAdminEventHandlers(entryType, entryId, contentEntryEl);
 }
 
 function registerAdminEventHandlers(entryType, entryId, contentEntryEl) {
+    renderStateIcon(contentEntryEl);
     showAdminControls(contentEntryEl);
     const adminEditEl = contentEntryEl.getElementsByClassName('admin-edit')[0];
     adminEditEl.onclick = function() {
@@ -123,40 +107,84 @@ function registerAdminEventHandlers(entryType, entryId, contentEntryEl) {
     }
 }
 
-function adminCreatePage(pId) {
-    const pageId = prompt('Page ID:', pId);
-    if (pageId) {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/admin-create?type=page&id=' + encodeURIComponent(pageId), false);
-        xhr.send();
-        if (xhr.readyState === XMLHttpRequest.DONE) {
+function adminCreate(entryType) {
+    const name = entryTypeName(entryType);
+    showContentDialog({
+        title: 'Create New ' + name,
+        idLabel: name + ' ID',
+        id: '',
+        draftText: 'Drafts aren\'t deployed. Publishing a draft later turns it into a regular ' + entryType + '. ' +
+            'Without this option, it\'s a regular ' + entryType + ' right away.',
+        submitLabel: 'Create',
+        onSubmit: function(entryId, draft) {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/admin-create?type=' + entryType + '&id=' + encodeURIComponent(entryId) + (draft ? '&draft=true' : ''), false);
+            xhr.send();
             if (xhr.status === 201) {
                 location.href = xhr.getResponseHeader('Location');
-            } else {
-                updateBars();
-                alert('failed to create page: ' + xhr.responseText);
-                adminCreatePage(pageId);
+                return;
             }
+            updateBars();
+            return xhr.responseText || 'failed to create ' + entryType;
+        },
+    });
+}
+
+function adminPublish(entryType, entryId) {
+    showContentDialog({
+        title: 'Publish Draft',
+        idLabel: entryTypeName(entryType) + ' ID',
+        id: entryId,
+        locked: true,
+        submitLabel: 'Publish',
+        onSubmit: function(newId) {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/admin-publish?type=' + entryType + '&id=' + encodeURIComponent(entryId) + '&newId=' + encodeURIComponent(newId), false);
+            xhr.send();
+            if (xhr.status === 200) {
+                const changes = JSON.parse(xhr.responseText);
+                addNewIdChanges(changes);
+                location.href = changes.url;
+                return;
+            }
+            updateBars();
+            return xhr.responseText || 'failed to publish ' + entryType + '/' + entryId;
+        },
+    });
+}
+
+function adminUnpublish(entryType, entryId) {
+    const typeIdPath = entryType + '/' + entryId;
+    if (confirm('Unpublish ' + entryId + '? It becomes a draft, and disappears from the live site with the next deploy.')) {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/admin-unpublish?type=' + entryType + '&id=' + encodeURIComponent(entryId), false);
+        xhr.send();
+        if (xhr.status === 204) {
+            location.href = '/' + typeIdPath + '.html';
+            return;
+        }
+        updateBars();
+        if (!showLinkedContentBar(xhr, typeIdPath, 'unpublished')) {
+            alert('failed to unpublish: ' + xhr.responseText);
+            console.error('failed to unpublish ' + typeIdPath + ': ' + xhr.responseText);
         }
     }
 }
 
-function adminCreatePost(pId) {
-    const postId = prompt('Post ID:', pId);
-    if (postId) {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/admin-create?type=post&id=' + encodeURIComponent(postId), false);
-        xhr.send();
-        if (xhr.readyState === XMLHttpRequest.DONE) {
-            if (xhr.status === 201) {
-                location.href = xhr.getResponseHeader('Location');
-            } else {
-                updateBars();
-                alert('failed to create post: ' + xhr.responseText);
-                adminCreatePost(postId);
-            }
-        }
+// Returns false if it was refused for another reason than links to it.
+function showLinkedContentBar(xhr, typeIdPath, action) {
+    const contentType = xhr.getResponseHeader('Content-Type') || '';
+    if (xhr.status !== linkedStatusCode || !contentType.startsWith('application/json')) {
+        return false;
     }
+    showLinkBar(action + ' ' + typeIdPath, typeIdPath + ' was not ' + action, [
+        {hint: 'Change or remove the links to it first:', links: JSON.parse(xhr.responseText)},
+    ]);
+    return true;
+}
+
+function entryTypeName(entryType) {
+    return entryType === 'page' ? 'Page' : 'Post';
 }
 
 function adminEdit(entryType, entryId, contentEntryEl) {
@@ -251,13 +279,9 @@ function adminDelete(entryType, entryId, contentEntryEl) {
                     location.href = '/';
                 } else {
                     contentEntryEl.remove();
+                    updateDrafts();
                 }
-            } else if (xhr.status === linkedStatusCode) {
-                showLinkBar('delete ' + typeIdPath,
-                    typeIdPath + ' was not deleted',
-                    'Change or remove the links to it first:',
-                    JSON.parse(xhr.responseText));
-            } else {
+            } else if (!showLinkedContentBar(xhr, typeIdPath, 'deleted')) {
                 alert('failed to delete: ' + xhr.responseText);
                 console.error('failed to delete ' + typeIdPath + ': ' + xhr.responseText);
             }

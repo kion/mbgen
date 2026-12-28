@@ -2,6 +2,8 @@ package app
 
 import (
 	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -50,7 +52,7 @@ func (l listPageLinks) unlinkMissing(body string) string {
 
 // listPage returns e.g. `tags/x` for `/tags/x/`, or an empty string if it's not the address of a tag or a collection.
 func (l listPageLinks) listPage(href string) string {
-	listPage := sitePath(href, l.siteBaseURL)
+	listPage := strings.TrimLeft(sitePath(href, l.siteBaseURL), "./")
 	if listPageFileNameRegexp.MatchString(path.Base(listPage)) {
 		listPage = path.Dir(listPage)
 	} else if path.Ext(listPage) != "" {
@@ -61,4 +63,39 @@ func (l listPageLinks) listPage(href string) string {
 		return listPage
 	}
 	return ""
+}
+
+// includeWarnings are about links in the includes,
+// which are part of every page and never changed by mbgen,
+// unlike the ones in posts and pages, see unlinkMissing.
+func (l listPageLinks) includeWarnings(includeFiles []string) []string {
+	var warnings []string
+	for _, file := range includeFiles {
+		for _, link := range hrefRegexp.FindAllStringSubmatch(withoutComments(string(readIncludeFile(file))), -1) {
+			listPage := l.listPage(link[1])
+			if _, ok := l.existing[listPage]; ok || listPage == "" {
+				continue
+			}
+			reason := "no published post is in that collection"
+			if strings.HasPrefix(listPage, deployTagsDirName+"/") {
+				reason = "no published post has that tag"
+			}
+			warnings = append(warnings, filepath.ToSlash(file)+": links to /"+listPage+"/, but "+reason)
+		}
+	}
+	slices.Sort(warnings)
+	return slices.Compact(warnings)
+}
+
+func reportIncludeWarnings(posts []post, config appConfig) bool {
+	listPages := existingListPages(posts, aggregateCollections(posts), config)
+	warnings := listPages.includeWarnings(publicIncludeFiles(config))
+	if len(warnings) == 0 {
+		return false
+	}
+	sprintln(" - WARNING: links to pages that don't exist:")
+	for _, warning := range warnings {
+		println("   - " + warning)
+	}
+	return true
 }

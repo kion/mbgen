@@ -271,9 +271,12 @@ func TestLargeImagesAreResizedWhenGenerating(t *testing.T) {
 				writeTestImage(t, path, 40, red, created)
 			}
 			writeTestImage(t, "deploy/media/post/a/2.jpg", 30, red, created)
+			writeTestFile(t, "drafts/posts/d.md", "Text")
+			writeTestImage(t, "drafts/media/post/d/1.jpg", 40, red, created)
 			if errs := generateSite(config); len(errs) > 0 {
 				t.Fatal(errs)
 			}
+			requireImageSize(t, "drafts/media/post/d/1.jpg", 40, 40)
 			expected := 40
 			if enabled {
 				expected = 30
@@ -286,6 +289,34 @@ func TestLargeImagesAreResizedWhenGenerating(t *testing.T) {
 			}
 			if info, err := os.Stat("deploy/media/post/a/2.jpg"); err != nil || !info.ModTime().Equal(created) {
 				t.Error("an image that is small enough must not be touched")
+			}
+		})
+	}
+}
+
+func TestLargeImagesAreResizedWhenTheServerStarts(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("resizeOrigImages=%v", enabled), func(t *testing.T) {
+			config := resizeTestSite(t)
+			config.resizeOrigImages = enabled
+			created := time.Now().Add(-time.Hour)
+			large := []string{"deploy/media/post/a/1.jpg", "deploy/media/page/p/1.png", "deploy/media/shared/1.jpg", "drafts/media/post/d/1.jpg"}
+			for _, path := range large {
+				writeTestImage(t, path, 40, red, created)
+			}
+			writeTestFile(t, "drafts/posts/d.md", "Text {media}")
+			writeTestFile(t, "deploy/media/post/a/broken.jpg", "no image")
+			initServedSite(config, getResourceLoader(config))
+			requireErrorsContaining(t, currentContentErrors())
+			expected := 40
+			if enabled {
+				expected = 30
+			}
+			for _, path := range large {
+				requireImageSize(t, path, expected, expected)
+				if (thumbnail{image: path, path: path + "_10_thumb" + filepath.Ext(path)}).isOutdated() {
+					t.Errorf("%s: the thumbnail must be up to date", path)
+				}
 			}
 		})
 	}

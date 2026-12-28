@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,5 +131,84 @@ func TestInspectFixLeavesFileThatCannotBeRenamed(t *testing.T) {
 	}
 	if content := readTestFile(t, "posts/taken-id.md"); content != post {
 		t.Errorf("references to a file that is not renamed must stay, got %q", content)
+	}
+}
+
+func TestInspectFixRenamesOwnPageHead(t *testing.T) {
+	theme := "include/" + defaultThemeName + "/"
+	config := newTestSite(t, map[string]string{
+		"pages/my.page.md":                   "Text",
+		"include/page-head--my.page.html":    `<link href="/page/my.page.html">`,
+		theme + "page-head--my.page.html":    "head",
+		"include/page-head--other.page.html": "head",
+	})
+	output := captureOutput(t, func() { _inspect(config, commandInspectOptionFix) })
+	requireFiles(t, []string{"pages/my-page.md", "include/page-head--my-page.html", theme + "page-head--my-page.html", "include/page-head--other.page.html"}, true)
+	requireFiles(t, []string{"include/page-head--my.page.html", theme + "page-head--my.page.html"}, false)
+	if content := readTestFile(t, "include/page-head--my-page.html"); content != `<link href="/page/my-page.html">` {
+		t.Errorf("the link must be updated, got %q", content)
+	}
+	for _, expected := range []string{" - renamed: pages/my.page.md -> pages/my-page.md", "   - renamed: include/page-head--my.page.html -> include/page-head--my-page.html", "   - updated references in: include/page-head--my-page.html"} {
+		if !strings.Contains(output, expected+"\n") {
+			t.Errorf("expected %q in:\n%s", expected, output)
+		}
+	}
+}
+
+func TestInspectFixRenamesDrafts(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"drafts/posts/my.idea.md":             "---\ndate: 2026-01-01\n---\n\n![x](/media/post/my.idea/1.jpg)",
+		"drafts/media/post/my.idea/1.jpg":     "image",
+		"drafts/pages/my..idea.md":            "Text",
+		"include/page-head--my..idea.html":    "head",
+		"posts/a.md":                          "---\ndate: 2026-01-01\n---\n\n[x]({%post:my.idea%}) [y]({%page:my..idea%})",
+		"drafts/posts/links.md":               "[x]({%post:my.idea%})",
+		"drafts/posts/taken.id.md":            "Text",
+		"posts/taken-id.md":                   "---\ndate: 2026-01-01\n---\n\nText",
+		"posts/taken.too.md":                  "---\ndate: 2026-01-01\n---\n\nText",
+		"drafts/posts/taken-too.md":           "Text",
+		"drafts/posts/used.twice.md":          "Text",
+		"posts/used.twice.md":                 "---\ndate: 2026-01-01\n---\n\nText",
+		"drafts/posts/taken.media.md":         "Text",
+		"deploy/media/post/taken-media/1.jpg": "image",
+	})
+	output := captureOutput(t, func() { _inspect(config, commandInspectOptionFix) })
+	unchanged := []string{"drafts/posts/taken.id.md", "posts/taken.too.md", "drafts/posts/used.twice.md", "posts/used.twice.md", "drafts/posts/taken.media.md"}
+	requireFiles(t, append(unchanged, "drafts/posts/my-idea.md", "drafts/media/post/my-idea/1.jpg", "drafts/pages/my_idea.md", "include/page-head--my_idea.html"), true)
+	requireFiles(t, []string{"drafts/posts/my.idea.md", "drafts/media/post/my.idea/1.jpg", "drafts/pages/my..idea.md", "posts/my-idea.md"}, false)
+	for path, expected := range map[string]string{
+		"drafts/posts/my-idea.md": "---\ndate: 2026-01-01\n---\n\n![x](/media/post/my-idea/1.jpg)",
+		"posts/a.md":              "---\ndate: 2026-01-01\n---\n\n[x]({%post:my-idea%}) [y]({%page:my_idea%})",
+		"drafts/posts/links.md":   "[x]({%post:my-idea%})",
+	} {
+		if content := readTestFile(t, path); content != expected {
+			t.Errorf("%s: expected %q, got %q", path, expected, content)
+		}
+	}
+	for _, path := range unchanged {
+		if !strings.Contains(output, " - [warning] "+path+" needs to be renamed by hand: ") {
+			t.Errorf("expected a warning about %s in:\n%s", path, output)
+		}
+	}
+}
+
+func TestFixInvalidIdOfFileWithUpperCaseExtension(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a b.MD": "[own](/post/a%20b.html) {media}", "deploy/media/post/a b/1.jpg": "a", "drafts/pages/c d.MD": "[a](/post/a%20b.html)",
+	})
+	output := captureOutput(t, func() { fixInvalidContentIds(config) })
+	requireFiles(t, []string{"posts/a-b.md", "deploy/media/post/a-b/1.jpg", "drafts/pages/c-d.md"}, true)
+	requireFiles(t, []string{"posts/a b.MD", "drafts/pages/c d.MD"}, false)
+	for _, expected := range []string{
+		"renamed: " + filepath.FromSlash("posts/a b.MD") + " -> " + filepath.FromSlash("posts/a-b.md"), "updated references in: " + filepath.FromSlash("posts/a-b.md"),
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("expected %q in:\n%s", expected, output)
+		}
+	}
+	for _, path := range []string{"posts/a-b.md", "drafts/pages/c-d.md"} {
+		if text := readTestFile(t, path); !strings.Contains(text, "/post/a-b.html") {
+			t.Errorf("%s: %s", path, text)
+		}
 	}
 }
