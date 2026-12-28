@@ -24,25 +24,25 @@ All of them are in [`internal/app`](internal/app).
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/in-memory-only.svg" alt="In memory only" align="absmiddle"> <img src="docs/legend/commands.svg" alt="Commands" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .edgeLabel code { color: #a5dbe5; background: #1d2329; border: 1px solid #6fb0bd; border-radius: 10px; padding: 1px 8px } .labelBkg:has(code), .edgeLabel:has(code), .edgeLabel p:has(code) { background: transparent } .label div { display: table !important; margin: 0 auto }"}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .edgeLabel i { color: #a5dbe5; background: #1d2329; border: 1px solid #6fb0bd; border-radius: 10px; padding: 1px 8px } .labelBkg:has(i), .edgeLabel:has(i), .edgeLabel p:has(i) { background: transparent } .label div { display: table !important; margin: 0 auto }"}}%%
 flowchart LR
     subgraph content ["Content"]
         %% invisible, keeps the "Content" label away from the boxes
         subgraph spacer [" "]
             subgraph published ["Published"]
-                markdown["<code>pages/</code>, <code>posts/</code><br/>Markdown"]:::yours
-                media["<code>deploy/media/</code><br/>images, videos"]:::yours
+                markdown["<i>pages/</i>, <i>posts/</i><br/>Markdown"]:::yours
+                media["<i>deploy/media/</i><br/>images, videos"]:::yours
             end
             subgraph drafts ["Drafts"]
-                draftMarkdown["<code>drafts/pages/</code><br/><code>drafts/posts/</code><br/>Markdown"]:::yours
-                draftMedia["<code>drafts/media/</code><br/>images, videos"]:::yours
+                draftMarkdown["<i>drafts/pages/</i><br/><i>drafts/posts/</i><br/>Markdown"]:::yours
+                draftMedia["<i>drafts/media/</i><br/>images, videos"]:::yours
             end
         end
     end
     subgraph design ["Design"]
-        templates["<code>themes/…/templates/</code><br/>HTML templates"]:::yours
-        include["<code>include/</code><br/>custom HTML"]:::yours
-        resources["<code>themes/…/resources/</code><br/>CSS, fonts"]:::yours
+        templates["<i>themes/…/templates/</i><br/>HTML templates"]:::yours
+        include["<i>include/</i><br/>custom HTML"]:::yours
+        resources["<i>themes/…/resources/</i><br/>CSS, fonts"]:::yours
     end
     subgraph mbgen ["mbgen"]
         parser["Parser"]:::step
@@ -50,22 +50,22 @@ flowchart LR
         renderer["Renderer"]:::step
         server["Web server"]:::step
     end
-    deploy["<code>deploy/</code><br/>the site"]:::output
+    deploy["<i>deploy/</i><br/>the site"]:::output
     preview["All pages,<br/>with the drafts"]:::memory
     browser(["Browser"]):::plain
     live(["Live site"]):::plain
 
     markdown --> parser
-    draftMarkdown -.->|"&nbsp;&nbsp;<code>serve</code>&nbsp;&nbsp;"| parser
+    draftMarkdown -.->|"&nbsp;&nbsp;<i>serve</i>&nbsp;&nbsp;"| parser
     media --> images
-    draftMedia -.->|"&nbsp;&nbsp;<code>serve</code>&nbsp;&nbsp;"| images
+    draftMedia -.->|"&nbsp;&nbsp;<i>serve</i>&nbsp;&nbsp;"| images
     parser -->|"&nbsp;&nbsp;pages, posts&nbsp;&nbsp;"| renderer
     templates --> renderer
     include --> renderer
     renderer -->|"&nbsp;&nbsp;HTML, search index,&nbsp;&nbsp;<br/>&nbsp;&nbsp;feeds&nbsp;&nbsp;"| deploy
     images -->|"&nbsp;&nbsp;thumbnails&nbsp;&nbsp;"| deploy
     resources -->|"&nbsp;&nbsp;copied&nbsp;&nbsp;"| deploy
-    renderer -.->|"&nbsp;&nbsp;<code>serve</code>&nbsp;&nbsp;"| preview
+    renderer -.->|"&nbsp;&nbsp;<i>serve</i>&nbsp;&nbsp;"| preview
     deploy --> server
     preview -.-> server
     server --> browser
@@ -92,30 +92,30 @@ Most of the work is done by two operations: _generating the site_ and _updating 
 Legend: <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/commands.svg" alt="Commands" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .command code { color: #a5dbe5 } .command .label * { line-height: 9px !important; overflow: visible !important } .label div { display: table !important; margin: 0 auto }", "flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .command i { color: #a5dbe5 } .command .label * { line-height: 9px !important; overflow: visible !important } .label div { display: table !important; margin: 0 auto }", "flowchart": {"wrappingWidth": 300}}}%%
 flowchart LR
-    generate(["<code>generate</code>"]):::command
-    deployCmd(["<code>deploy</code>"]):::command
-    publish(["<code>publish</code>, <code>unpublish</code>"]):::command
-    delete(["<code>delete</code>"]):::command
-    serveAdmin(["<code>serve --admin</code>"]):::command
-    serveWatch(["<code>serve --watch-reload</code>"]):::command
-    serve(["<code>serve</code>"]):::command
-    create(["<code>create</code>"]):::command
-    read(["<code>list</code>, <code>stats</code>, <code>inspect</code>"]):::command
-    cleanup(["<code>cleanup</code>"]):::command
-    setup(["<code>init</code>, <code>theme</code>"]):::command
+    generate(["<i>generate</i>"]):::command
+    deployCmd(["<i>deploy</i>"]):::command
+    publish(["<i>publish</i>, <i>unpublish</i>"]):::command
+    delete(["<i>delete</i>"]):::command
+    serveAdmin(["<i>serve --admin</i>"]):::command
+    serveWatch(["<i>serve --watch-reload</i>"]):::command
+    serve(["<i>serve</i>"]):::command
+    create(["<i>create</i>"]):::command
+    read(["<i>list</i>, <i>stats</i>, <i>inspect</i>"]):::command
+    cleanup(["<i>cleanup</i>"]):::command
+    setup(["<i>init</i>, <i>theme</i>"]):::command
 
     move["Move the files<br/>between drafts and published"]:::step
     remove["Delete the files<br/>of a page or post"]:::step
     full["Generate the site"]:::step
-    upload["Upload <code>deploy/</code>"]:::step
+    upload["Upload <i>deploy/</i>"]:::step
     update["Update the served site<br/>at the start and on every change"]:::step
-    show["Show <code>deploy/</code> as it is"]:::step
+    show["Show <i>deploy/</i> as it is"]:::step
     file["Add a Markdown file"]:::step
-    report["Read the content,<br/>print a report,<br/>or fix issues (<code>--fix</code>)"]:::step
+    report["Read the content,<br/>print a report,<br/>or fix issues (<i>--fix</i>)"]:::step
     clean["Delete generated files,<br/>orphaned media files"]:::step
-    install["Write <code>config.yml</code>,<br/>download samples, themes<br/>from GitHub"]:::step
+    install["Write <i>config.yml</i>,<br/>download samples, themes<br/>from GitHub"]:::step
 
     generate --> full
     deployCmd -->|"&nbsp;&nbsp;first&nbsp;&nbsp;"| full
@@ -150,22 +150,22 @@ What a post or page goes through on its way to the site:
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .tree .label * { text-align: left !important; line-height: 1.3 !important }", "flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .tree .label * { text-align: left !important; line-height: 1.3 !important }", "flowchart": {"wrappingWidth": 300}}}%%
 flowchart TB
-    markdown["<code>pages/page-1.md</code><br/><code>posts/post-1.md</code>"]:::yours
-    media["<code>deploy/media/page/page-1/</code><br/><code>deploy/media/post/post-1/</code>"]:::yours
-    directives["<code>media.html</code><br/><code>content-….html</code><br/>templates of the directives"]:::yours
+    markdown["<i>pages/page-1.md</i><br/><i>posts/post-1.md</i>"]:::yours
+    media["<i>deploy/media/page/page-1/</i><br/><i>deploy/media/post/post-1/</i>"]:::yours
+    directives["<i>media.html</i><br/><i>content-….html</i><br/>templates of the directives"]:::yours
     parser["Parser<br/>frontmatter, directives, Markdown"]:::step
-    post["<code>page.html</code>, <code>post.html</code><br/>template of a single page or post"]:::yours
+    post["<i>page.html</i>, <i>post.html</i><br/>template of a single page or post"]:::yours
     entry["Render the post or page"]:::step
-    pager["<code>pager.html</code>"]:::yours
+    pager["<i>pager.html</i>"]:::yours
     list["Combine several posts"]:::step
-    include["<code>include/</code><br/><code>head.html</code><br/><code>header.html</code>, …"]:::yours
-    main["<code>main.html</code><br/>template around everything"]:::yours
+    include["<i>include/</i><br/><i>head.html</i><br/><i>header.html</i>, …"]:::yours
+    main["<i>main.html</i><br/>template around everything"]:::yours
     page["Render the complete page"]:::step
-    single["<code>deploy</code><br/><code>├── page</code><br/><code>│&nbsp;&nbsp;&nbsp;├── page-1.html</code><br/><code>├── post</code><br/><code>│&nbsp;&nbsp;&nbsp;├── post-1.html</code>"]:::output
-    lists["<code>deploy</code><br/><code>├── archive</code><br/><code>├── collections</code><br/><code>├── posts</code><br/><code>├── tags</code><br/><code>├── index.html</code>"]:::output
-    text["<code>deploy</code><br/><code>├── atom.xml</code><br/><code>├── feed.json</code><br/><code>├── rss.xml</code><br/><code>├── search.json</code>"]:::output
+    single["<i>deploy</i><br/><i>├── page</i><br/><i>│&nbsp;&nbsp;&nbsp;├── page-1.html</i><br/><i>├── post</i><br/><i>│&nbsp;&nbsp;&nbsp;├── post-1.html</i>"]:::output
+    lists["<i>deploy</i><br/><i>├── archive</i><br/><i>├── collections</i><br/><i>├── posts</i><br/><i>├── tags</i><br/><i>├── index.html</i>"]:::output
+    text["<i>deploy</i><br/><i>├── atom.xml</i><br/><i>├── feed.json</i><br/><i>├── rss.xml</i><br/><i>├── search.json</i>"]:::output
 
     markdown --> parser
     media --> parser
@@ -201,12 +201,12 @@ Either the whole site is generated, or no page is changed at all: a single conte
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/stopped-by-errors.svg" alt="Stopped by errors" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto }"}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto }"}}%%
 flowchart TB
-    originals["<code>deploy/media/</code><br/>images"]:::yours
-    markdown["<code>pages/</code>, <code>posts/</code>"]:::yours
-    resources["<code>themes/…/resources/</code>"]:::yours
-    templates["<code>themes/…/templates/</code><br/><code>include/</code>"]:::yours
+    originals["<i>deploy/media/</i><br/>images"]:::yours
+    markdown["<i>pages/</i>, <i>posts/</i>"]:::yours
+    resources["<i>themes/…/resources/</i>"]:::yours
+    templates["<i>themes/…/templates/</i><br/><i>include/</i>"]:::yours
 
     resize["Resize images that are too large"]:::step
     parse["Parse pages and posts,<br/>generate missing thumbnails"]:::step
@@ -216,7 +216,7 @@ flowchart TB
     render["Render everything,<br/>only write what has changed"]:::step
     clean["Delete what is no longer needed,<br/>e.g. pages of deleted posts"]:::step
     report["Print statistics and warnings"]:::step
-    deploy["<code>deploy/</code>"]:::output
+    deploy["<i>deploy/</i>"]:::output
 
     originals --> resize
     markdown --> parse
@@ -258,15 +258,15 @@ Unlike with `generate`, a content error must not stop the server, or hold up the
 Legend: <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/in-memory-only.svg" alt="In memory only" align="absmiddle"> <img src="docs/legend/stopped-by-errors.svg" alt="Stopped by errors" align="absmiddle"> <img src="docs/legend/user-actions.svg" alt="User actions" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .action .label * { line-height: 9px !important; overflow: visible !important }", "flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .action .label * { line-height: 9px !important; overflow: visible !important }", "flowchart": {"wrappingWidth": 300}}}%%
 flowchart TB
     change(["Start the server, or change the content"]):::action
     parse["Parse pages and posts,<br/>unchanged ones come from a cache"]:::step
     check{"Content<br/>errors?"}:::plain
     good["Use their last good version,<br/>leave out new ones"]:::step
     render["Render the<br/>published content"]:::step
-    wait["Leave <code>deploy/</code> as it is"]:::stop
-    deploy["<code>deploy/</code>"]:::output
+    wait["Leave <i>deploy/</i> as it is"]:::stop
+    deploy["<i>deploy/</i>"]:::output
     drafts["Render all pages again,<br/>with the drafts"]:::step
     preview["All pages,<br/>with the drafts"]:::memory
 
@@ -299,12 +299,12 @@ Code: [`processor.go`](internal/app/processor.go), [`parser_cache.go`](internal/
 Legend: <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/in-memory-only.svg" alt="In memory only" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto }"}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto }"}}%%
 flowchart LR
     browser(["Browser"]):::plain
     view{"Selected<br/>view?"}:::plain
     preview["All pages,<br/>with the drafts"]:::memory
-    deploy["<code>deploy/</code>"]:::output
+    deploy["<i>deploy/</i>"]:::output
     scripts["Add the scripts<br/>of the current mode"]:::step
 
     browser -->|"&nbsp;&nbsp;opens a page&nbsp;&nbsp;"| view
@@ -363,14 +363,14 @@ The buttons do the same as these commands. Only media files don't have a command
 Legend: <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/stopped-by-errors.svg" alt="Stopped by errors" align="absmiddle"> <img src="docs/legend/commands.svg" alt="Commands" align="absmiddle"> <img src="docs/legend/user-actions.svg" alt="User actions" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .command code { color: #a5dbe5 } .command .label *, .action .label * { line-height: 9px !important; overflow: visible !important } .label div { display: table !important; margin: 0 auto }", "flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .command i { color: #a5dbe5 } .command .label *, .action .label * { line-height: 9px !important; overflow: visible !important } .label div { display: table !important; margin: 0 auto }", "flowchart": {"wrappingWidth": 300}}}%%
 flowchart LR
-    create(["<code>create</code>"]):::command
-    delete(["<code>delete</code>"]):::command
-    publish(["<code>publish</code>, <code>unpublish</code>"]):::command
+    create(["<i>create</i>"]):::command
+    delete(["<i>delete</i>"]):::command
+    publish(["<i>publish</i>, <i>unpublish</i>"]):::command
     media(["Add or delete media files"]):::action
-    deployBtn(["<code>deploy</code>"]):::command
-    generate(["<code>generate</code>"]):::command
+    deployBtn(["<i>deploy</i>"]):::command
+    generate(["<i>generate</i>"]):::command
 
     checkCreate{"ID already taken,<br/>or content errors?"}:::plain
     checkDelete{"Others link to it, or<br/>it's the home page?"}:::plain
@@ -382,7 +382,7 @@ flowchart LR
     upload["Save the files,<br/>or delete them"]:::step
     refuse["Change nothing,<br/>show the reason"]:::stop
     update["Update the<br/>served site"]:::step
-    uploadSite["Upload <code>deploy/</code>"]:::step
+    uploadSite["Upload <i>deploy/</i>"]:::step
     uploadNothing["Upload nothing,<br/>list the errors"]:::stop
 
     create --> checkCreate
@@ -450,11 +450,11 @@ Which changes are noticed, and what happens before the update:
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/user-actions.svg" alt="User actions" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .action .label * { line-height: 9px !important; overflow: visible !important }"}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .action .label * { line-height: 9px !important; overflow: visible !important }"}}%%
 flowchart LR
-    markdown["<code>pages/</code>, <code>posts/</code><br/><code>drafts/pages/</code><br/><code>drafts/posts/</code>"]:::yours
-    media["<code>deploy/media/</code><br/><code>drafts/media/</code><br/>images, videos"]:::yours
-    other["<code>config.yml</code><br/><code>include/</code>, <code>themes/</code>"]:::yours
+    markdown["<i>pages/</i>, <i>posts/</i><br/><i>drafts/pages/</i><br/><i>drafts/posts/</i>"]:::yours
+    media["<i>deploy/media/</i><br/><i>drafts/media/</i><br/>images, videos"]:::yours
+    other["<i>config.yml</i><br/><i>include/</i>, <i>themes/</i>"]:::yours
     renamed["Renamed: rename its media dir<br/>Deleted: delete its page"]:::step
     resize["New image: resize it<br/>if it's too large"]:::step
     update["Update the<br/>served site"]:::step
@@ -484,17 +484,17 @@ Whether a page or post is a draft only depends on where its files are:
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/commands.svg" alt="Commands" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .plain code { color: inherit } .edgeLabel code { color: #a5dbe5; background: #1d2329; border: 1px solid #6fb0bd; border-radius: 10px; padding: 1px 8px } .labelBkg:has(code), .edgeLabel:has(code), .edgeLabel p:has(code) { background: transparent } .label div { display: table !important; margin: 0 auto } .tree .label * { text-align: left !important; line-height: 1.3 !important }", "flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .plain i { color: inherit } .edgeLabel i { color: #a5dbe5; background: #1d2329; border: 1px solid #6fb0bd; border-radius: 10px; padding: 1px 8px } .labelBkg:has(i), .edgeLabel:has(i), .edgeLabel p:has(i) { background: transparent } .label div { display: table !important; margin: 0 auto } .tree .label * { text-align: left !important; line-height: 1.3 !important }", "flowchart": {"wrappingWidth": 300}}}%%
 flowchart LR
-    draft["<b>Draft</b><br/><code>drafts</code><br/><code>├── media</code><br/><code>│&nbsp;&nbsp;&nbsp;├── page</code><br/><code>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── page-1</code><br/><code>│&nbsp;&nbsp;&nbsp;├── post</code><br/><code>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── post-1</code><br/><code>├── pages</code><br/><code>│&nbsp;&nbsp;&nbsp;├── page-1.md</code><br/><code>├── posts</code><br/><code>│&nbsp;&nbsp;&nbsp;├── post-1.md</code>"]:::yours
-    published["<b>Published</b><br/><code>deploy</code><br/><code>├── media</code><br/><code>│&nbsp;&nbsp;&nbsp;├── page</code><br/><code>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── page-1</code><br/><code>│&nbsp;&nbsp;&nbsp;├── post</code><br/><code>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── post-1</code><br/><code>pages</code><br/><code>├── page-1.md</code><br/><code>posts</code><br/><code>├── post-1.md</code>"]:::yours
-    generated["<b>Generated</b><br/><code>deploy</code><br/><code>├── page</code><br/><code>│&nbsp;&nbsp;&nbsp;├── page-1.html</code><br/><code>├── post</code><br/><code>│&nbsp;&nbsp;&nbsp;├── post-1.html</code>"]:::output
-    live["<b>Live site</b><br/>exact copy of <code>deploy/</code>"]:::plain
+    draft["<b>Draft</b><br/><i>drafts</i><br/><i>├── media</i><br/><i>│&nbsp;&nbsp;&nbsp;├── page</i><br/><i>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── page-1</i><br/><i>│&nbsp;&nbsp;&nbsp;├── post</i><br/><i>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── post-1</i><br/><i>├── pages</i><br/><i>│&nbsp;&nbsp;&nbsp;├── page-1.md</i><br/><i>├── posts</i><br/><i>│&nbsp;&nbsp;&nbsp;├── post-1.md</i>"]:::yours
+    published["<b>Published</b><br/><i>deploy</i><br/><i>├── media</i><br/><i>│&nbsp;&nbsp;&nbsp;├── page</i><br/><i>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── page-1</i><br/><i>│&nbsp;&nbsp;&nbsp;├── post</i><br/><i>│&nbsp;&nbsp;&nbsp;│&nbsp;&nbsp;&nbsp;├── post-1</i><br/><i>pages</i><br/><i>├── page-1.md</i><br/><i>posts</i><br/><i>├── post-1.md</i>"]:::yours
+    generated["<b>Generated</b><br/><i>deploy</i><br/><i>├── page</i><br/><i>│&nbsp;&nbsp;&nbsp;├── page-1.html</i><br/><i>├── post</i><br/><i>│&nbsp;&nbsp;&nbsp;├── post-1.html</i>"]:::output
+    live["<b>Live site</b><br/>exact copy of <i>deploy/</i>"]:::plain
 
-    draft -->|"&nbsp;&nbsp;<code>publish</code>&nbsp;&nbsp;"| published
-    published -->|"&nbsp;&nbsp;<code>unpublish</code>&nbsp;&nbsp;"| draft
-    published -->|"&nbsp;&nbsp;<code>generate</code>&nbsp;&nbsp;"| generated
-    generated -->|"&nbsp;&nbsp;<code>deploy</code>&nbsp;&nbsp;"| live
+    draft -->|"&nbsp;&nbsp;<i>publish</i>&nbsp;&nbsp;"| published
+    published -->|"&nbsp;&nbsp;<i>unpublish</i>&nbsp;&nbsp;"| draft
+    published -->|"&nbsp;&nbsp;<i>generate</i>&nbsp;&nbsp;"| generated
+    generated -->|"&nbsp;&nbsp;<i>deploy</i>&nbsp;&nbsp;"| live
 
     class draft,published,generated tree
     classDef plain fill:none,stroke:#8b929c
@@ -516,17 +516,17 @@ Code: [`content_files.go`](internal/app/content_files.go), [`content_management.
 Legend: <img src="docs/legend/source-files.svg" alt="Source files" align="absmiddle"> <img src="docs/legend/what-mbgen-does.svg" alt="What mbgen does" align="absmiddle"> <img src="docs/legend/generated-files.svg" alt="Generated files" align="absmiddle"> <img src="docs/legend/stopped-by-errors.svg" alt="Stopped by errors" align="absmiddle">
 
 ```mermaid
-%%{init: {"themeCSS": "code { color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .cluster-label code { background: #494d54; border-radius: 4px; padding: 1px 6px }"}}%%
+%%{init: {"themeCSS": "i { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.875em; font-style: normal; color: #ffeea0 } .label div { display: table !important; margin: 0 auto } .cluster-label i { background: #494d54; border-radius: 4px; padding: 1px 6px }"}}%%
 flowchart TB
     generate["Generate the site"]:::step
     check{"Content<br/>errors?"}:::plain
     stop["Nothing is uploaded"]:::stop
     upload["Upload with rsync"]:::step
-    subgraph order ["Content of <code>deploy/</code>, in this order"]
+    subgraph order ["Content of <i>deploy/</i>, in this order"]
         direction LR
-        media["<code>media/</code>"]:::yours
-        single["<code>page/</code>, <code>post/</code>"]:::output
-        lists["<code>archive/</code>, <code>collections/</code>,<br/><code>posts/</code>, <code>tags/</code>"]:::output
+        media["<i>media/</i>"]:::yours
+        single["<i>page/</i>, <i>post/</i>"]:::output
+        lists["<i>archive/</i>, <i>collections/</i>,<br/><i>posts/</i>, <i>tags/</i>"]:::output
         rest["everything<br/>else"]:::output
         remove["Delete what doesn't<br/>exist locally anymore"]:::step
         media --> single --> lists --> rest --> remove
