@@ -680,6 +680,8 @@ func TestPublishIsRefused(t *testing.T) {
 		"links to each other":        {files{"drafts/posts/d.md": datePrefix + "[x]({%post:x%})", "drafts/posts/x.md": datePrefix + "[x]({%post:d%})"}, contentRef{Post, "d"}, "new", http.StatusUnprocessableEntity, `drafts/posts/d.md: links to post "x", which is a draft`},
 		"invalid date":               {files{"drafts/posts/d.md": badDatePost}, contentRef{Post, "d"}, "", http.StatusUnprocessableEntity, "drafts/posts/d.md: invalid date"},
 		"mistake elsewhere":          {files{"posts/x.md": badDatePost}, contentRef{Post, "d"}, "", http.StatusUnprocessableEntity, "posts/x.md: invalid date"},
+		"missing image":              {files{"drafts/posts/d.md": datePrefix + "{media:1.jpg}"}, contentRef{Post, "d"}, "", http.StatusUnprocessableEntity, `drafts/posts/d.md: no media file matches "1.jpg"`},
+		"missing image, new ID":      {files{"drafts/posts/d.md": datePrefix + "{media:1.jpg}"}, contentRef{Post, "d"}, "new", http.StatusUnprocessableEntity, `drafts/posts/d.md: no media file matches "1.jpg"`},
 		"another post's image":       {files{"posts/x.md": okDraft, "deploy/media/post/x/1.jpg": "", "drafts/posts/d.md": datePrefix + "![x](/media/post/x/1.jpg)"}, contentRef{Post, "d"}, "", http.StatusUnprocessableEntity, `belongs to post "x"`},
 		"home page, new ID":          {files{"drafts/pages/home.md": "Text"}, contentRef{Page, "home"}, "x", http.StatusConflict, "homePage"},
 		"page head taken":            {files{"drafts/pages/h.md": "Text", "include/page-head--h.html": "old", "include/page-head--x.html": "new"}, contentRef{Page, "h"}, "x", http.StatusConflict, "include/page-head--x.html already exists"},
@@ -765,6 +767,24 @@ func TestPublishIsAllowed(t *testing.T) {
 			if _, hasImage := files["drafts/media/post/d/1.jpg"]; hasImage {
 				requireFiles(t, []string{"deploy/media/post/d/1.jpg"}, true)
 			}
+		})
+	}
+}
+
+// The files are still in the media dir of the old ID while the draft is checked for mistakes.
+func TestPublishWithMediaUnderNewId(t *testing.T) {
+	for _, ref := range []contentRef{{Post, "d"}, {Page, "d"}, {Post, "invalid id"}} {
+		t.Run(ref.String(), func(t *testing.T) {
+			config := newTestSite(t, map[string]string{
+				filepath.ToSlash(markdownFilePath(ref, true)):        datePrefix + "{media:1.jpg}",
+				filepath.ToSlash(mediaDirPath(ref, true)) + "/1.jpg": "image",
+			})
+			config.useThumbs = false
+			if _, err := publishDraft(ref, "new", config, getResourceLoader(config), generateWith(config)); err != nil {
+				t.Fatal(err)
+			}
+			newRef := contentRef{ref.ceType, "new"}
+			requireFiles(t, []string{markdownFilePath(newRef, false), mediaDirPath(newRef, false) + "/1.jpg"}, true)
 		})
 	}
 }

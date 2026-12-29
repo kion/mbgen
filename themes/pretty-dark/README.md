@@ -19,6 +19,10 @@ The following properties can be used with both `{media}` and `{with-media}` dire
 
   _Note: `cc` applies to **images only**, i.e. videos are always rendered in a single column and take the full width of the parent container._
 
+Images and videos are rendered in the order they are listed in. A video in between splits the images into separate blocks:
+`{media:1.jpg,2.jpg,3.mp4,4.jpg}` renders two images side by side, the video below, and then the last image.
+Without `cc`, the number of columns depends on the number of images in each block, so use it to get images of the same size in all of them.
+
 The following properties can be used with `{with-media}` directive only:
 
 * `p=l|m|r` - defines the positioning of the rendered media container 

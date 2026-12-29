@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,33 @@ func currentContentErrors() []string {
 	errs, _ := lastContentErrors.Load().([]string)
 	draftErrs, _ := lastDraftErrors.Load().([]string)
 	return slices.Concat(errs, draftErrs)
+}
+
+// contentErrorEntry is what the browser gets, to link the file to its page. Everywhere else, errors are just text.
+type contentErrorEntry struct {
+	// nil if the mistake isn't in the file of a page or post
+	Source *linkingContent `json:"source,omitempty"`
+	Text   string          `json:"text"`
+}
+
+func contentErrorEntries(errs []string, view siteView, config appConfig) []contentErrorEntry {
+	entries := []contentErrorEntry{}
+	for _, err := range errs {
+		entry := contentErrorEntry{Text: err}
+		if m := contentErrorRegexp.FindStringSubmatch(err); m != nil {
+			ref := contentRef{Post, m[3]}
+			if m[2] == markdownPagesDirName {
+				ref.ceType = Page
+			}
+			source := linkingContent{Title: filepath.ToSlash(m[1]), URL: linkToServedPage(ref, view, config)}
+			if title := readTitle(m[1]); title != "" && source.URL != "" {
+				source.Title = title
+			}
+			entry = contentErrorEntry{&source, m[4]}
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 func formatContentErrors(header string, errs []string) string {

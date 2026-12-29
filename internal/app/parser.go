@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"html"
+	"io"
+	"maps"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -295,9 +298,7 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 	// ================================================================================
 	// replace metadata tabs with two spaces to avoid markdown parsing issues
 	// ================================================================================
-	metadataContent := metaDataPlaceholderRegexp.FindString(content)
-	if metadataContent != "" {
-		metadataContent = strings.Replace(metadataContent, "\t", "  ", -1)
+	if metadataContent := findMetaData(content); metadataContent != "" {
 		content = metaDataPlaceholderRegexp.ReplaceAllLiteralString(content, metadataContent)
 	}
 	// ================================================================================
@@ -366,6 +367,24 @@ func parsePost(postId string, content string, config appConfig, resLoader resour
 		Content: strings.ToLower(rawTitle) + " " + strings.ToLower(searchText) + " " + strings.ToLower(strings.Join(post.Tags[:], " ")),
 	}
 	return post
+}
+
+func findMetaData(content string) string {
+	return strings.ReplaceAll(metaDataPlaceholderRegexp.FindString(content), "\t", "  ")
+}
+
+// readTitle returns an empty string if there is no title, or no way to tell.
+func readTitle(filePath string) string {
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		return ""
+	}
+	context := parser.NewContext()
+	if err := markdown.Convert([]byte(findMetaData(string(content))), io.Discard, parser.WithContext(context)); err != nil {
+		return ""
+	}
+	title, _ := meta.Get(context)[metaDataKeyTitle].(string)
+	return strings.Join(strings.Fields(title), " ")
 }
 
 func parseTagsMetaData(raw interface{}) (tags []string, errs []string) {
@@ -545,16 +564,44 @@ func parseContentDirectives(ceType contentEntityType, ceId string, content strin
 	return content, phReps, warnings, errs
 }
 
-// resolveDirectiveMedia parses a media/with-media directive argument into rendered media items,
-// collecting any malformed-caption warnings; an empty file list means "all media".
-func resolveDirectiveMedia(mediaArg string, directive string, ceType contentEntityType, ceId string, config appConfig, expListMedia *[]string, warnings *[]string) []media {
+// resolveDirectiveMedia parses a media/with-media directive argument into rendered media items;
+// an empty file list means "all media".
+func resolveDirectiveMedia(mediaArg string, directive string, ceType contentEntityType, ceId string, config appConfig, expListMedia *[]string, warnings *[]string, errs *[]string) []media {
 	fileNames, captions, malformed := splitMediaArg(mediaArg)
 	for _, bad := range malformed {
 		*warnings = append(*warnings, "malformed caption \""+strings.TrimSpace(bad)+"\" in {"+directive+"} directive (expected: name: caption)")
 	}
+	reportOnce := func(messages *[]string, message string) {
+		if !slices.Contains(*messages, message) {
+			*messages = append(*messages, message)
+		}
+	}
 	isExplicit := len(fileNames) > 0
+	var shown, missing []string
 	if !isExplicit {
 		fileNames = listAllMedia(ceType, ceId, *expListMedia)
+		shown = fileNames
+	} else {
+		for _, name := range fileNames {
+			found, _, _ := findListedMedia(name, contentRef{ceType, ceId})
+			shown = append(shown, found...)
+			if len(found) > 0 {
+				continue
+			}
+			missing = append(missing, name)
+			messages := warnings
+			if hasMediaFileExtension(name) && !isMediaPattern(name) {
+				// unlike the others, it stands for exactly one file
+				messages = errs
+			}
+			reportOnce(messages, fmt.Sprintf("no media file matches \"%s\" in {%s} directive", name, directive))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(captions)) {
+		isUsed := slices.ContainsFunc(shown, func(fileName string) bool { return isCaptionOf(name, fileName) })
+		if !isUsed && !slices.Contains(missing, name) {
+			reportOnce(warnings, fmt.Sprintf("caption for \"%s\" in {%s} directive matches none of its files", name, directive))
+		}
 	}
 	return parseMediaFileNames(fileNames, ceType, ceId, config, isExplicit, captions)
 }
@@ -670,9 +717,9 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 		for _, wp := range wrapPlaceholders {
 			placeholder := wp[0]
 			directive := wp[1]
-			if directive == "col" {
-				// {col}...{/} is a child of a {cols}...{//} block, handled by processColsBlock;
-				// skip here so the generic wrap pipeline doesn't try to compile content-col.html
+			if slices.Contains([]string{"col", "media", "embed"}, directive) {
+				// {col}...{/} is a child of a {cols}...{//} block, handled by processColsBlock.
+				// The others don't wrap anything: the {/} belongs to the {col} that they are in.
 				continue
 			}
 			contentDirectiveTemplate, err := compileContentDirectiveTemplate(directive, resLoader)
@@ -687,7 +734,7 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 				check(err)
 				text = strings.TrimSpace(buf.String())
 				props := parseDirectiveProps(propStr, directive, errs)
-				allMedia := resolveDirectiveMedia(mediaArg, directive, ceType, ceId, config, expListMedia, warnings)
+				allMedia := resolveDirectiveMedia(mediaArg, directive, ceType, ceId, config, expListMedia, warnings, errs)
 				var contentDirectiveMarkupBuffer bytes.Buffer
 				err = contentDirectiveTemplate.Execute(&contentDirectiveMarkupBuffer, contentDirectiveData{
 					Text:  text,
@@ -707,7 +754,7 @@ func processInnerDirectives(content string, ceType contentEntityType, ceId strin
 			propStr := strings.Trim(mp[1], "()")
 			mediaArg := mp[2]
 			props := parseDirectiveProps(propStr, "media", errs)
-			allMedia := resolveDirectiveMedia(mediaArg, "media", ceType, ceId, config, expListMedia, warnings)
+			allMedia := resolveDirectiveMedia(mediaArg, "media", ceType, ceId, config, expListMedia, warnings, errs)
 			if allMedia != nil {
 				inlineMediaTemplate := compileMediaTemplate(resLoader)
 				var inlineMediaMarkupBuffer bytes.Buffer
@@ -951,49 +998,30 @@ func appendUnparsedDirectiveWarnings(warnings []string, body string) []string {
 }
 
 func listAllMedia(contentEntityType contentEntityType, contentEntityId string, skipFiles []string) []string {
-	var allMedia []string
 	mDirPath := usedMediaDirPath(contentRef{contentEntityType, contentEntityId})
-	// skip an explicitly-listed file by its full name or its extension-less base name
-	// (an explicit reference may omit the extension, e.g. `{media:3}` excludes `3.jpg`)
-	skip := func(file string) bool {
-		return slices.Contains(skipFiles, file) || slices.Contains(skipFiles, stripExt(file))
+	var listed []string
+	for _, name := range skipFiles {
+		listed = append(listed, expandMediaFileName(name, mDirPath)...)
 	}
-	if dirExists(mDirPath) {
-		videoFiles, err := listFilesByExt(mDirPath, videoFileExtensions...)
-		check(err)
-		for _, video := range videoFiles {
-			if !skip(video) {
-				allMedia = append(allMedia, video)
-			}
-		}
-		imageFiles, err := listFilesByExt(mDirPath, imageFileExtensions...)
-		check(err)
-		for _, image := range imageFiles {
-			if !skip(image) && !strings.Contains(image, thumbImgFileSuffix) {
-				allMedia = append(allMedia, image)
-			}
-		}
-	}
-	return allMedia
+	return slices.DeleteFunc(listMediaFiles(mDirPath), func(file string) bool {
+		return slices.Contains(listed, file)
+	})
 }
 
 func listSharedMedia() []string {
-	mDirPath := fmt.Sprintf("%s%c%s%c%s",
-		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
-	var allMedia []string
-	if dirExists(mDirPath) {
-		videoFiles, err := listFilesByExt(mDirPath, videoFileExtensions...)
-		check(err)
-		allMedia = append(allMedia, videoFiles...)
-		imageFiles, err := listFilesByExt(mDirPath, imageFileExtensions...)
-		check(err)
-		for _, image := range imageFiles {
-			if !strings.Contains(image, thumbImgFileSuffix) {
-				allMedia = append(allMedia, image)
-			}
-		}
+	return listMediaFiles(sharedMediaPath())
+}
+
+// listMediaFiles returns the files in the order of their names, which is how they are shown, without thumbnails.
+func listMediaFiles(dir string) []string {
+	if !dirExists(dir) {
+		return nil
 	}
-	return allMedia
+	files, err := listFilesByExt(dir, mediaFileExtensions...)
+	check(err)
+	return slices.DeleteFunc(files, func(file string) bool {
+		return strings.Contains(file, thumbImgFileSuffix)
+	})
 }
 
 func buildMediaItem(mediaFileName string, uriSubPath string, dirPath string, config appConfig) *media {
@@ -1103,30 +1131,93 @@ func stripExt(name string) string {
 	return strings.TrimSuffix(name, filepath.Ext(name))
 }
 
-// expandMediaFileName resolves a possibly extension-less media reference to the actual file name(s) present in dir.
-// If name already carries a supported image/video extension and that file exists,
-// it is returned as-is. Otherwise name is treated as a base name and every `<name>.<ext>`
-// (for supported video/image extensions) that exists in dir is returned.
+func hasMediaFileExtension(name string) bool {
+	return slices.Contains(mediaFileExtensions, strings.ToLower(filepath.Ext(name)))
+}
+
+func isMediaPattern(name string) bool {
+	return strings.ContainsAny(name, "*?[")
+}
+
+func matchesMediaPattern(pattern string, fileName string) bool {
+	if ok, _ := path.Match(pattern, fileName); ok {
+		return true
+	}
+	// the extension is optional in patterns as well, e.g. `*-1`
+	ok, _ := path.Match(pattern, stripExt(fileName))
+	return ok && !hasMediaFileExtension(pattern)
+}
+
+// expandMediaFileName resolves a media reference to the actual file name(s) present in dir:
+// a full file name, a base name (every `<name>.<ext>` with a supported extension), or a pattern.
 func expandMediaFileName(name string, dir string) []string {
-	ext := strings.ToLower(filepath.Ext(name))
-	if slices.Contains(imageFileExtensions, ext) || slices.Contains(videoFileExtensions, ext) {
-		if fileExists(filepath.Join(dir, name)) {
-			return []string{name}
-		}
+	if hasMediaFileExtension(name) && fileExists(filepath.Join(dir, name)) {
+		return []string{name}
+	}
+	// a file like `1[a].jpg` can still be listed by its name
+	matches := expandMediaBaseName(name, dir)
+	if len(matches) == 0 && isMediaPattern(name) {
+		matches = expandMediaPattern(name, dir)
+	}
+	return matches
+}
+
+func expandMediaBaseName(name string, dir string) []string {
+	if hasMediaFileExtension(name) {
 		return nil
 	}
 	var matches []string
-	for _, e := range videoFileExtensions {
-		if fileExists(filepath.Join(dir, name+e)) {
-			matches = append(matches, name+e)
-		}
-	}
-	for _, e := range imageFileExtensions {
-		if fileExists(filepath.Join(dir, name+e)) {
-			matches = append(matches, name+e)
+	subDir, baseName := filepath.Split(name)
+	for _, entry := range readDirIfExists(filepath.Join(dir, subDir)) {
+		if hasMediaFileExtension(entry.Name()) && stripExt(entry.Name()) == baseName && fileExists(filepath.Join(dir, subDir, entry.Name())) {
+			matches = append(matches, name+filepath.Ext(entry.Name()))
 		}
 	}
 	return matches
+}
+
+func expandMediaPattern(pattern string, dir string) []string {
+	var matches []string
+	subDir, _ := filepath.Split(pattern)
+	for _, fileName := range listMediaFiles(filepath.Join(dir, subDir)) {
+		if matchesMediaPattern(pattern, subDir+fileName) {
+			matches = append(matches, subDir+fileName)
+		}
+	}
+	return matches
+}
+
+// findListedMedia looks for the file(s) of a name or pattern in the media dir of the page or post, then in the shared one.
+func findListedMedia(name string, ref contentRef) (fileNames []string, uriSubPath string, dirPath string) {
+	// from a draft, `../` doesn't lead to the files of published posts, which are a mistake there as well
+	for _, dirPath := range []string{usedMediaDirPath(ref), mediaDirPath(ref, false)} {
+		if fileNames := expandMediaFileName(name, dirPath); len(fileNames) > 0 {
+			return fileNames, strings.ToLower(ref.ceType.String()) + "/" + ref.id, dirPath
+		}
+	}
+	return expandMediaFileName(name, sharedMediaPath()), sharedMediaDirName, sharedMediaPath()
+}
+
+// findMediaCaption prefers the most specific caption: by file name, then by base name, then by pattern.
+func findMediaCaption(captions map[string]string, fileName string) string {
+	for _, name := range []string{fileName, stripExt(fileName)} {
+		if caption, ok := captions[name]; ok {
+			return caption
+		}
+	}
+	longestPattern := ""
+	for pattern := range captions {
+		// the order of a map is random, so patterns of the same length need a fixed one
+		isPreferred := len(pattern) > len(longestPattern) || len(pattern) == len(longestPattern) && pattern < longestPattern
+		if isPreferred && matchesMediaPattern(pattern, fileName) {
+			longestPattern = pattern
+		}
+	}
+	return captions[longestPattern]
+}
+
+func isCaptionOf(name string, fileName string) bool {
+	return name == fileName || name == stripExt(fileName) || matchesMediaPattern(name, fileName)
 }
 
 func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntityType, contentEntityId string, config appConfig, isExplicit bool, captions map[string]string) []media {
@@ -1134,19 +1225,20 @@ func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntit
 	ref := contentRef{contentEntityType, contentEntityId}
 	contentUriSubPath := strings.ToLower(contentEntityType.String()) + "/" + contentEntityId
 	contentDir := usedMediaDirPath(ref)
-	sharedDir := sharedMediaPath()
-	// attach a caption to a resolved media item by exact file name first, then base name
-	// (so a base-name caption applies to every file sharing that base name)
-	attach := func(m *media, fileName string) {
-		if caption, ok := captions[fileName]; ok {
-			m.Caption = caption
-		} else if caption, ok := captions[stripExt(fileName)]; ok {
-			m.Caption = caption
+	addedByPattern := make(map[string]bool)
+	add := func(fileName string, uriSubPath string, dirPath string, byPattern bool) {
+		m := buildMediaItem(fileName, uriSubPath, dirPath, config)
+		if m == nil {
+			return
 		}
-	}
-	hasSupportedExt := func(name string) bool {
-		ext := strings.ToLower(filepath.Ext(name))
-		return slices.Contains(imageFileExtensions, ext) || slices.Contains(videoFileExtensions, ext)
+		// patterns are likely to overlap with other files on the list,
+		// but a file that is listed by name twice should be shown twice
+		if previousByPattern, added := addedByPattern[m.Uri]; added && (byPattern || previousByPattern) {
+			return
+		}
+		addedByPattern[m.Uri] = byPattern
+		m.Caption = findMediaCaption(captions, fileName)
+		allMedia = append(allMedia, *m)
 	}
 	for _, mediaFileName := range mediaFileNames {
 		if strings.Contains(mediaFileName, thumbImgFileSuffix) {
@@ -1154,42 +1246,12 @@ func parseMediaFileNames(mediaFileNames []string, contentEntityType contentEntit
 		}
 		if !isExplicit {
 			// names came from listAllMedia — already actual content-specific file names
-			if m := buildMediaItem(mediaFileName, contentUriSubPath, contentDir, config); m != nil {
-				attach(m, mediaFileName)
-				allMedia = append(allMedia, *m)
-			}
+			add(mediaFileName, contentUriSubPath, contentDir, false)
 			continue
 		}
-		if hasSupportedExt(mediaFileName) {
-			// explicit reference carrying an extension: prefer the content-specific file,
-			// fall back to shared when missing there; still render with the content URI when absent from both
-			uriSubPath, dirPath := contentUriSubPath, contentDir
-			if !fileExists(filepath.Join(contentDir, mediaFileName)) && fileExists(filepath.Join(sharedDir, mediaFileName)) {
-				uriSubPath, dirPath = sharedMediaDirName, sharedDir
-			}
-			if m := buildMediaItem(mediaFileName, uriSubPath, dirPath, config); m != nil {
-				attach(m, mediaFileName)
-				allMedia = append(allMedia, *m)
-			}
-			continue
-		}
-		// extension-less reference: expand to the actual file(s) on disk, content dir then shared
-		uriSubPath, dirPath := contentUriSubPath, contentDir
-		resolved := expandMediaFileName(mediaFileName, contentDir)
-		if len(resolved) == 0 {
-			// from a draft, `../` doesn't lead to the files of published posts, which are a mistake there as well
-			dirPath = mediaDirPath(ref, false)
-			resolved = expandMediaFileName(mediaFileName, dirPath)
-		}
-		if len(resolved) == 0 {
-			uriSubPath, dirPath = sharedMediaDirName, sharedDir
-			resolved = expandMediaFileName(mediaFileName, sharedDir)
-		}
-		for _, fileName := range resolved {
-			if m := buildMediaItem(fileName, uriSubPath, dirPath, config); m != nil {
-				attach(m, fileName)
-				allMedia = append(allMedia, *m)
-			}
+		found, uriSubPath, dirPath := findListedMedia(mediaFileName, ref)
+		for _, fileName := range found {
+			add(fileName, uriSubPath, dirPath, isMediaPattern(mediaFileName))
 		}
 	}
 	return allMedia

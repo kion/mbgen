@@ -222,7 +222,7 @@ type page struct {
 	MetaCollection string   // meta collection defined by this page (raw title from the `meta-collection` frontmatter key)
 	CollectionRefs []string // normalized URIs of collections embedded via `{collection:...}` directives (deduplicated)
 	SearchData     searchData
-	Warnings       []string // content-directive warnings (malformed captions, unparsed directives)
+	Warnings       []string // content-directive warnings (malformed captions, unmatched media names, unparsed directives)
 	Errors         []string // content mistakes that prevent the site from being generated
 	skipProcessing bool
 	draft          bool
@@ -280,7 +280,7 @@ type post struct {
 	Collections     []postCollectionRef
 	MetaCollections []string // referenced meta collection titles (raw, from the `meta-collections` frontmatter key)
 	SearchData      searchData
-	Warnings        []string // content-directive warnings (malformed captions, unparsed directives)
+	Warnings        []string // content-directive warnings (malformed captions, unmatched media names, unparsed directives)
 	Errors          []string // content mistakes that prevent the site from being generated
 	skipProcessing  bool
 	draft           bool

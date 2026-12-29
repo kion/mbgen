@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	appVersion                                  = "2.1.0"
+	appVersion                                  = "2.1.1"
 	defaultGitHubRepoUrl                        = "github.com/kion/mbgen"
 	defaultGitHubRepoThemesUrl                  = defaultGitHubRepoUrl + "/themes"
 	defaultGitHubRepoPageContentSamplesUrl      = defaultGitHubRepoUrl + "/content-samples/pages"
@@ -156,6 +156,7 @@ var (
 	linkDirectiveRegexp                  = /* const */ regexp.MustCompile(`{%\s*(?:page|post|tag|search)\b[^{}]*%}`)
 	whitespacePlaceholderRegexp          = /* const */ regexp.MustCompile(`\s+`)
 	includeTemplateFilePlaceholderRegexp = /* const */ regexp.MustCompile(`{{@\s*([\w-_]+\.html)\s*@}}`)
+	contentErrorRegexp                   = /* const */ regexp.MustCompile(`(?s)^((?:` + draftsDirName + `[/\\])?(` + markdownPagesDirName + `|` + markdownPostsDirName + `)[/\\](.+?)\.(?i:md)): (.+)$`)
 	listPageFileNameRegexp               = /* const */ regexp.MustCompile(`^(index|\d+)\.html$`)
 	includeContentFilePlaceholderRegexp  = /* const */ regexp.MustCompile(`{{#\s*([\w-_]+\.html)\s*#}}`)
 	tagAutoLinkPlaceholderRegexp         = /* const */ regexp.MustCompile(`\[([^\]]+)\]\(\{%\s*tag\s*%\}\)`)

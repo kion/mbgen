@@ -2,6 +2,7 @@ package app
 
 import (
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,6 +160,21 @@ func viewOfPage(filePath string, view siteView, config appConfig) (pageView site
 		return siteViewAll, ""
 	}
 	return view, list.PostsURL
+}
+
+// linkToServedPage returns an empty string if there is no page to show,
+// e.g. because a new post has a mistake, and there is no earlier version of it.
+func linkToServedPage(ref contentRef, view siteView, config appConfig) string {
+	link := contentLink(ref, config)
+	filePath := deployDirName + link
+	if link == "/" {
+		filePath += indexPageFileName
+	}
+	pageView, redirectTo := viewOfPage(filePath, view, config)
+	if redirectTo != "" || !pageExists(filePath, pageView) {
+		return ""
+	}
+	return (&url.URL{Path: link}).EscapedPath()
 }
 
 func pageExists(filePath string, view siteView) bool {

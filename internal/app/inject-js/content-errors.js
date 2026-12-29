@@ -13,26 +13,23 @@ function updateContentErrorBar() {
     xhr.open('GET', '/content-errors', false);
     xhr.send();
     if (xhr.status === 200) {
-        const barEl = document.getElementById('content-error-bar');
-        if (barEl) {
-            barEl.remove();
-        }
+        removeStickyBars('content-error-bar');
         renderContentErrorBar(JSON.parse(xhr.responseText));
     }
 }
 
 function renderContentErrorBar(contentErrors) {
     if (contentErrors.length) {
-        stickyBars().insertAdjacentHTML('afterbegin',
-            '<section id="content-error-bar" class="error-bar">' +
-                '<div class="caption"><span class="title">Content Errors Found</span></div>' +
-                '<div class="details"><ul></ul></div>' +
-            '</section>');
-        const listEl = document.getElementById('content-error-bar').getElementsByTagName('ul')[0];
+        const barEl = addStickyBar('error-bar content-error-bar', 'Content Errors');
+        stickyBars().prepend(barEl);
+        const listEl = addBarList(barEl);
         contentErrors.forEach(function(contentError) {
             const itemEl = document.createElement('li');
+            if (contentError.source) {
+                itemEl.append(createBarLink(contentError.source), ': ');
+            }
             // not innerHTML: errors quote the content
-            itemEl.textContent = contentError;
+            itemEl.append(contentError.text);
             listEl.appendChild(itemEl);
         });
     }

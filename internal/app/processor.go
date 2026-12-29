@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -773,7 +774,7 @@ func isCurrentFile(path string, currentFiles map[string]struct{}) bool {
 }
 
 // reportContentWarnings prints any accumulated content-directive warnings (malformed captions,
-// unparsed directives) for the given pages/posts, grouped by source markdown file and sorted by
+// unmatched media names, unparsed directives) for the given pages/posts, grouped by source markdown file and sorted by
 // file name. Returns whether any warnings were found.
 func reportContentWarnings(pages []page, posts []post) bool {
 	type fileWarnings struct {
@@ -1097,7 +1098,8 @@ func getSmallestThumbnailOrOriginal(m media) string {
 func getFirstImageFromContent(content string, mediaList []media, config appConfig) *media {
 	findInMediaList := func(filename string) *media {
 		for i := range mediaList {
-			if mediaList[i].Type == Image && strings.Contains(mediaList[i].Uri, filename) {
+			isListed := strings.Contains(mediaList[i].Uri, filename) || matchesMediaPattern(filename, path.Base(mediaList[i].Uri))
+			if mediaList[i].Type == Image && isListed {
 				return &mediaList[i]
 			}
 		}
@@ -1114,16 +1116,13 @@ func getFirstImageFromContent(content string, mediaList []media, config appConfi
 	sharedMediaDir := fmt.Sprintf("%s%c%s%c%s",
 		deployDirName, os.PathSeparator, mediaDirName, os.PathSeparator, sharedMediaDirName)
 	resolveShared := func(filename string) *media {
-		// the reference may omit the extension — resolve it to an actual shared file first
-		resolved := expandMediaFileName(filename, sharedMediaDir)
-		if len(resolved) == 0 {
-			return nil
+		// the reference may omit the extension or be a pattern — resolve it to the actual shared files first
+		for _, fileName := range expandMediaFileName(filename, sharedMediaDir) {
+			if m := buildMediaItem(fileName, sharedMediaDirName, sharedMediaDir, config); m != nil && m.Type == Image {
+				return m
+			}
 		}
-		m := buildMediaItem(resolved[0], sharedMediaDirName, sharedMediaDir, config)
-		if m == nil || m.Type != Image {
-			return nil
-		}
-		return m
+		return nil
 	}
 
 	var firstSharedExplicit *media

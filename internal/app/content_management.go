@@ -360,9 +360,16 @@ func contentErrorsIfPublished(ref contentRef, newRef contentRef, updates []updat
 	files := make(map[string]os.FileInfo, len(publishedFiles)+1)
 	maps.Copy(files, publishedFiles)
 	if ref.ceType == Page {
-		pages = append(pages, parsePage(newRef.id, text, config, resLoader))
+		draft := parsePage(newRef.id, text, config, resLoader)
+		if newRef != ref {
+			draft.Errors = mistakesInTextOf(ref, text, config, resLoader)
+		}
+		pages = append(pages, draft)
 	} else {
 		draft := parsePost(newRef.id, text, config, resLoader)
+		if newRef != ref {
+			draft.Errors = mistakesInTextOf(ref, text, config, resLoader)
+		}
 		// it's still there when the posts are sorted
 		draft.draft = true
 		posts = append(posts, draft)
@@ -382,6 +389,19 @@ func contentErrorsIfPublished(ref contentRef, newRef contentRef, updates []updat
 		fileErrs[ref] = errs
 	}
 	return slices.Concat(formatFileErrors(fileErrs, ref), siteErrors(pages, posts, config), draftConflictErrors(config, ref))
+}
+
+// mistakesInTextOf is for a draft that is about to get another ID:
+// its media files are still in the dir of the current one, but it doesn't matter if that ID is invalid.
+func mistakesInTextOf(ref contentRef, text string, config appConfig, resLoader resourceLoader) []string {
+	var errs []string
+	if ref.ceType == Page {
+		errs = parsePage(ref.id, text, config, resLoader).Errors
+	} else {
+		errs = parsePost(ref.id, text, config, resLoader).Errors
+	}
+	idErrs := contentIdErrors(ref.id)
+	return slices.DeleteFunc(errs, func(err string) bool { return slices.Contains(idErrs, err) })
 }
 
 func describeIdChanges(ref contentRef, newRef contentRef, updates []updatedFile, config appConfig, resLoader resourceLoader) idChanges {

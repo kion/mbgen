@@ -165,6 +165,8 @@ Drafts are stored in a separate dir, which has the same structure as the one for
     * **All**: everything, including drafts
     * **Published**: the whole site the way it would be deployed, i.e. without drafts
     * **Drafts**: a list of all the drafts
+
+  None of them is selected while you're looking at a single draft: select one to get to the corresponding list.
 * `mbgen serve` without any flags shows the site the way it was last generated, i.e. without drafts.
 * `mbgen inspect` checks drafts as well, but content errors in drafts don't prevent the site from being generated.
 * A published page / post can't link to a draft, since that would be a broken link on the live site. A draft can link to both published pages / posts and other drafts.
@@ -294,9 +296,10 @@ $ mbgen help [command]
   * Media files that are referenced from multiple posts or pages can be placed in `deploy/media/shared`
     to avoid duplication — this is the **shared media** directory
     * Shared media files can be referenced from any post or page using explicit file name directives
-      (e.g. `{media:shared-1.jpg}` or `{with-media:shared-1.jpg}`)
+      (e.g. `{media:shared-1.jpg}` or `{with-media:shared-1.jpg}`), or patterns (e.g. `{media:shared-*}`)
     * Media resolution logic first looks for the file in the post/page specific directory (`deploy/media/<type>/<id>`);
       if not found there, it falls back to `deploy/media/shared` directory
+      (this goes for patterns as well: shared files are only used if none of the post/page specific ones match)
     * The implicit `{media}`/`{with-media}` directives (without file arguments) **never** list files from the shared media directory
       (or from any sub-directories, e.g. `deploy/media/post/<id>/originals`: these files are uploaded along with the site,
       but only shown if referenced by name, e.g. `{media:originals/1.jpg}`)
@@ -353,7 +356,8 @@ $ mbgen help [command]
       — and then, additionally, in the media dirs of the other posts referencing the same item
       (in the order of the posts, see below),
       so a post can list images that belong to related posts without moving them to the shared media dir;
-      file extensions are optional (e.g. `game2-cover` resolves `game2-cover.*`)
+      file extensions are optional (e.g. `game2-cover` resolves `game2-cover.*`),
+      and patterns can be used as well (e.g. `game1-*`, or `"*-cover"`: YAML requires quotes if it starts with `*`)
     * an item does not have to be associated with an image in every referencing post (or at all) —
       all the images for a given item are aggregated across all the posts referencing it
       (deduplicated, in the order of the posts, which is defined by
@@ -478,21 +482,40 @@ $ mbgen help [command]
         * `{media:1.jpg,2.png}`
         * `{media:1.mp4,1.jpg,2.png}`
       * **file extensions are optional** — list just the base name and every file with that name
-        and any supported extension is rendered:
-        * `{media:1,2}` renders e.g. `1.jpg` and `2.png` (and would render both `1.jpg` and
-          `1.png` if both existed)
+        and any supported extension (in lower or upper case) is rendered, in the order of the file names:
+        * `{media:1,2}` renders `1.jpg` and `2.PNG`
+          (if there were a `1.png` as well, it would be rendered too)
+      * **patterns** render all the files with a matching name, in the order of the file names, e.g. to show the images of a post in groups:
+        * `{media:g1*}` renders all the files with a name starting with `g1`, such as `g1-1.JPG` and `g1-2.jpg`
+        * `{media:g1*,g2*}` renders the files matching either of the patterns
+        * `*` stands for any number of characters, `?` for any single character,
+          and `[12]` for a single character that is either `1` or `2`,
+          e.g. with the files `1.jpg`, `2.jpg`, and `12.jpg`:
+          * `{media:[12]}` renders `1.jpg` and `2.jpg`
+          * `{media:1*}` renders `1.jpg` and `12.jpg`
+        * the extension is optional: `{media:*-1}` renders both `g1-1.JPG` and `g2-1.png`;
+          if there is one, it has to be written exactly as in the file name: `{media:*.jpg}` doesn't render `g1-1.JPG`
+        * a file that matches a pattern is only rendered once per directive, in the first place it is listed:
+          `{media:g1-2,g1*}` renders `g1-2.jpg`, and then the other `g1*` files
+        * files in sub-directories are only matched if the directory is a part of the pattern, e.g. `{media:originals/*}`
       * `{media}` (without any explicitly listed files)
         renders all the media files from the corresponding `deploy/media/<entry-id>` dir,
-        _excluding the explicitly listed media files_
+        in the order of the file names, _excluding the explicitly listed media files_
+      * **the order** of the images and videos is the one they are listed in. With `{media}` and patterns, it's up to the file names,
+        which are compared as text: `10.jpg` comes before `2.jpg`, so with 10 or more files use `01.jpg`, `02.jpg`, … `10.jpg`
       * **captions** are an optional, `|`-separated list appended after the file list:
         * targeted — `<name>: <caption>` attaches a caption to a specific file; the `<name>` may be
           given with or without an extension (a bare base name applies the caption to every file
-          sharing that name):
+          sharing that name), or as a pattern (applies the caption to every file matching it):
           * `{media:1,2,3 | 2: Second image | 3: Third image}`
           * `{media | 3: Third image}` (all media, caption only on `3.*`)
+          * `{media:g1*,g2* | g1*: First group | g2-1: First image of the second group}`
+          * a caption for a file name is preferred over the one for a pattern, and a longer pattern over a shorter one
         * nameless — a bare `<caption>` attaches to the directive's **single** file (so you don't
-          have to repeat the file name); valid only when exactly one file is listed:
+          have to repeat the file name); valid only when exactly one file or pattern is listed
+          (with a pattern, every file matching it gets the caption):
           * `{media:1.jpg|Just one image}`
+          * `{media:g1*|Same caption for each image}`
         * captions are rendered as plain text — Markdown is **not** parsed inside them
         * `:` separates the name from the caption; use `::` to include a literal `:` in a caption
           (e.g. `{media:1.jpg|Aspect 2::1}` renders the caption `Aspect 2:1`)
@@ -509,9 +532,10 @@ $ mbgen help [command]
      * `{with-media(<properties>):<file(s)>} <related-content> {/}` -
        renders images/videos alongside the `<related-content>`
        * otherwise, works the same way as the `{media}` directive above (including optional
-         extensions and the `|`-separated caption list), e.g.:
+         extensions, patterns, and the `|`-separated caption list), e.g.:
          * `{with-media:1.jpg} ... {/}`
          * `{with-media:1.jpg,1.mp4} ... {/}`
+         * `{with-media:g1*} ... {/}`
          * `{with-media:1,2 | 1: Video caption | 2: Image caption} ... {/}`
          * `{with-media:1.jpg|Single caption} ... {/}`
          * `{with-media} ... {/}`
@@ -525,6 +549,10 @@ $ mbgen help [command]
       problems so they can be fixed (the list is printed at the end of the `generate` output):
       * **malformed/ambiguous media captions** - e.g. a nameless caption with zero or several files
         listed, a dangling/trailing `|`, or a caption spec missing its `name:`
+      * **missing media files** — a pattern, or a file name without an extension, that doesn't match any file
+        (a missing file that is listed with its extension is a content error, see below)
+      * **captions without a file** — a caption for a name or pattern that matches none of the files of its directive,
+        e.g. `{media:g1* | g2-1: Text}`
       * **unparsed directives** — any leftover `{...}` directive that no handler recognized
         (typically a typo / invalid directive); `{...}` inside code (single/triple
         backticks) is ignored
@@ -544,11 +572,14 @@ $ mbgen help [command]
       * invalid `date`/`time`, or a missing `date` when it's required for feed generation (drafts only need it once they get published)
       * `tags` that is not a list, or a tag that YAML doesn't read as text (e.g. `yes` — wrap it in quotes)
       * content directive property without a value (e.g. `{media(x):1.jpg}`)
+      * a media file that doesn't exist, but is listed with its extension in a content directive (e.g. `{media:1.jpg}`),
+        also if only the case of the extension is different (e.g. the file is `1.JPG`)
       * meta collection conflicts, or a `homePage` that doesn't exist
       * the `generate` command lists all the errors along with the corresponding files,
         and doesn't generate anything until these are fixed
       * when running `mbgen serve` with the `--admin` or `--watch-reload` flag,
-        the errors are displayed in the browser as well as in the terminal, and until they are fixed:
+        the errors are displayed in the browser (with links to the pages / posts that need to be fixed)
+        as well as in the terminal, and until they are fixed:
         * a page / post with an error is served in its last good version, and a new or renamed one is left out;
           all the others are up to date
         * nothing is updated if there is no last good version to serve (e.g. after a restart),

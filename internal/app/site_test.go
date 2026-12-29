@@ -334,7 +334,7 @@ func TestStartWithMistakes(t *testing.T) {
 		"drafts/posts/no-date.md":      "New-N",
 		"drafts/posts/tags.md":         "---\ntags:\n  - yes\n---\n\nNew-T",
 		"drafts/posts/link.md":         "New-L [x]({%post:gone%})",
-		"drafts/posts/directive.md":    "New-D {media(x):1.jpg}",
+		"drafts/posts/directive.md":    "New-D {media(x)}",
 		"drafts/posts/my.idea.md":      "New-I",
 		"drafts/posts/foreign.md":      "New-F ![x](/media/post/ok/1.jpg)",
 		"drafts/posts/empty.md":        "",

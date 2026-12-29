@@ -27,18 +27,22 @@ function updateBars() {
     updateCleanUpBar();
 }
 
+// without onClose, the bar can't be closed
 function addStickyBar(className, title, onClose) {
     const barEl = document.createElement('section');
-    barEl.className = className;
+    // for all bars: until `styles.css` is updated, which content errors hold up, only this class has readable links
+    barEl.className = 'link-bar ' + className;
     barEl.innerHTML =
         '<div class="caption">' +
             '<span class="title"></span>' +
-            '<button class="close" title="Close"><i class="fa-solid fa-xmark"></i></button>' +
+            (onClose ? '<button class="close" title="Close"><i class="fa-solid fa-xmark"></i></button>' : '') +
         '</div>' +
         '<div class="details"></div>';
     // not innerHTML: titles are the user's text
     barEl.getElementsByClassName('title')[0].textContent = title;
-    barEl.getElementsByClassName('close')[0].onclick = onClose;
+    if (onClose) {
+        barEl.getElementsByClassName('close')[0].onclick = onClose;
+    }
     stickyBars().appendChild(barEl);
     return barEl;
 }
@@ -132,9 +136,9 @@ function loadLinkBars() {
 }
 
 function renderLinkBars() {
-    removeStickyBars('link-bar');
+    removeStickyBars('warning-bar');
     Object.entries(loadLinkBars()).forEach(function([id, bar]) {
-        const barEl = addStickyBar('link-bar', bar.title, function() {
+        const barEl = addStickyBar('warning-bar', bar.title, function() {
             closeLinkBar(id);
         });
         // bars stored by an older version have a single list

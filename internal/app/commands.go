@@ -78,7 +78,8 @@ var (
 			" - original images that exceed the `maxImgSize` config option value\n" +
 			" - tag URIs that appear with more than one distinct title across posts (report-only, no auto-fix)\n" +
 			" - collection/item URIs that appear with more than one distinct title across posts (report-only, no auto-fix)\n" +
-			" - content errors (e.g. invalid IDs, invalid dates, malformed tags or directive properties, meta collection conflicts) that would fail the generate command\n" +
+			" - content errors (e.g. invalid IDs, missing media files, invalid dates, malformed tags or directive properties, meta collection conflicts) that would fail the generate command\n" +
+			" - content directive issues (malformed captions, captions or patterns that match no media file, unparsed directives)\n" +
 			" - collection directive and meta collection reference issues (unknown collections, directive used in a post, etc.)\n" +
 			" - links in the " + includeDirName + " files to tag/collection pages that don't exist\n\n" +
 			"drafts are checked too, but content errors in drafts are listed separately, as they don't fail the generate command\n\n" +

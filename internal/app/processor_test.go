@@ -1338,6 +1338,24 @@ func TestGetFirstImageFromContent(t *testing.T) {
 			expectedURI: img2.Uri,
 		},
 		{
+			name:        "pattern returns first matching image",
+			content:     "{media:*2}",
+			mediaList:   []media{img1, img2},
+			expectedURI: img2.Uri,
+		},
+		{
+			name:        "pattern skips matching videos",
+			content:     "{media:*1}",
+			mediaList:   []media{vid1, img1},
+			expectedURI: img1.Uri,
+		},
+		{
+			name:        "pattern matching no image returns nil",
+			content:     "{media:clip*}",
+			mediaList:   []media{vid1, img1},
+			expectedURI: "",
+		},
+		{
 			name:        "empty mediaList returns nil",
 			content:     "{media}",
 			mediaList:   []media{},
@@ -1458,6 +1476,14 @@ func TestGetFirstImageFromContentSharedPriority(t *testing.T) {
 				uri = got.Uri
 			}
 			t.Errorf("expected shared %q when post has no media, got %q", sharedURI, uri)
+		}
+	})
+
+	t.Run("pattern skips matching shared videos", func(t *testing.T) {
+		writeSharedMedia(t, "a-clip.mp4", "a-pic.JPG")
+		got := getFirstImageFromContent("{media:a-*}", nil, config)
+		if got == nil || got.Uri != "/media/shared/a-pic.JPG" {
+			t.Errorf("expected the shared image, got %+v", got)
 		}
 	})
 

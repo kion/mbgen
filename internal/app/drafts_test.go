@@ -296,7 +296,7 @@ func TestGenerateIgnoresMistakesInDrafts(t *testing.T) {
 		"drafts/posts/no-date.md":     "Text",
 		"drafts/posts/link.md":        "[x]({%post:gone%})",
 		"drafts/posts/my.idea.md":     "Text",
-		"drafts/posts/directive.md":   "{media(x):1.jpg}",
+		"drafts/posts/directive.md":   "{media(x)}",
 		"drafts/posts/foreign.md":     "![x](/media/post/a/1.jpg)",
 		"drafts/pages/collection.md":  "---\nmeta-collection: X\n---\n",
 		"drafts/pages/collection2.md": "---\nmeta-collection: X\n---\n",

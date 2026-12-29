@@ -1221,38 +1221,36 @@ body:has(#clean-up-panel) {
 
 #sticky-bars:not(:empty) {
     margin-top: 1em;
+    /* not on the bars: this element would cut it off, because of its overflow */
+    box-shadow: 0 -4px 24px 6px rgba(0, 0, 0, 0.85);
 }
 
+#sticky-bars,
 #sticky-bars > :first-child {
     border-radius: 4px 4px 0 0;
 }
 
 .error-bar,
 .link-bar {
+    --accent-color: #FF9C57;
     max-height: 40vh;
     overflow: auto;
     box-sizing: border-box;
+    border: 2px solid #ff8585;
+    border-bottom: none;
+    background-color: #3c3f41;
+    color: #ddd;
     font-family: SourceCodePro, monospace;
 }
 
 .error-bar {
-    background-color: #7a1f1f;
-    color: #fff;
+    /* a darker red is hard to read on this background */
+    --accent-color: #ff8585;
 }
 
-.error-bar + .error-bar {
-    border-top: 2px solid #cc0000;
-}
-
-.link-bar {
-    background-color: #3c3f41;
-    border: 2px solid #cc0000;
-    border-bottom: none;
-    color: #ddd;
-}
-
+.error-bar a,
 .link-bar a {
-    color: #FF9C57;
+    color: var(--accent-color);
 }
 
 .error-bar .caption,
@@ -1273,7 +1271,8 @@ body:has(#clean-up-panel) {
 }
 
 .error-bar .caption {
-    border-bottom-color: rgba(255, 255, 255, 0.35);
+    background-color: #cc0000;
+    border-bottom-color: #fff;
 }
 
 .error-bar .details,
@@ -1282,7 +1281,7 @@ body:has(#clean-up-panel) {
 }
 
 .error-bar button,
-.link-bar .close {
+.link-bar button {
     padding: 0;
     border: none;
     background: none;
@@ -1294,36 +1293,36 @@ body:has(#clean-up-panel) {
     }
 }
 
-.error-bar button {
-    color: #fff;
+.error-bar .close {
+    color: #ddd;
     &:hover {
-        color: #FF9C57;
+        color: #fff;
     }
 }
 
 .error-bar li button {
     margin-left: 1ch;
+    color: #ddd;
+    &:hover {
+        color: var(--accent-color);
+    }
 }
 
-.error-bar ul {
+.error-bar ul,
+.link-bar ul {
     margin: 0;
     padding-left: 3ch;
-    list-style-type: '- ';
+    list-style-type: disc;
 }
 
-.error-bar .hint + ul {
+.error-bar .hint + ul,
+.link-bar .hint + ul {
     margin-top: 0.5em;
 }
 
 .error-bar ul + .hint,
 .link-bar ul + .hint {
     margin-top: 1em;
-}
-
-.link-bar ul {
-    margin: 0.5em 0 0;
-    padding-left: 3ch;
-    list-style-type: disc;
 }
 
 .error-bar li,

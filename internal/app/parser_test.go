@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -545,13 +547,10 @@ func TestSharedMediaResolution(t *testing.T) {
 		t.Errorf("expected /media/shared/shared.jpg, got %s", result[0].Uri)
 	}
 
-	// missing file (not in either dir): should use content-specific URI (no fallback)
+	// missing file (not in either dir): reported as a content error, so there is nothing to show
 	result = parseMediaFileNames([]string{"missing.jpg"}, Post, "test-post", config, true, nil)
-	if len(result) != 1 {
-		t.Fatalf("expected 1 media item, got %d", len(result))
-	}
-	if result[0].Uri != "/media/post/test-post/missing.jpg" {
-		t.Errorf("expected /media/post/test-post/missing.jpg, got %s", result[0].Uri)
+	if len(result) != 0 {
+		t.Errorf("expected no media items, got %v", mediaUris(result))
 	}
 
 	// non-explicit call: shared.jpg exists in shared dir but isExplicit=false, so no fallback
@@ -1074,7 +1073,10 @@ func TestSplitMediaArg(t *testing.T) {
 
 func TestExpandMediaFileName(t *testing.T) {
 	tmpDir := t.TempDir()
-	for _, name := range []string{"1.jpg", "1.png", "2.mov", "photo.jpeg"} {
+	if err := os.Mkdir(filepath.Join(tmpDir, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"1.jpg", "1.png", "2.mov", "photo.jpeg", "3.JPG", "3.Png", "4.MP4", "5.txt", "sub/6.JPG", "7.png", "7.mp4", "7.gif"} {
 		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("x"), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -1084,12 +1086,60 @@ func TestExpandMediaFileName(t *testing.T) {
 		input    string
 		expected []string
 	}{
-		// base name matching multiple image extensions (image extension order: jpg, jpeg, png, gif)
 		{"basename multiple extensions", "1", []string{"1.jpg", "1.png"}},
 		{"basename single video", "2", []string{"2.mov"}},
+		{"basename of images and a video, in the order of names", "7", []string{"7.gif", "7.mp4", "7.png"}},
 		{"already-extensioned passthrough", "photo.jpeg", []string{"photo.jpeg"}},
 		{"miss", "missing", nil},
 		{"extensioned but absent", "photo.gif", nil},
+		{"upper-case and mixed-case image extensions", "3", []string{"3.JPG", "3.Png"}},
+		{"upper-case video extension", "4", []string{"4.MP4"}},
+		{"unsupported extension", "5", nil},
+		{"upper-case extension in a sub-directory", "sub/6", []string{"sub/6.JPG"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := expandMediaFileName(tc.input, tmpDir); !slices.Equal(got, tc.expected) {
+				t.Errorf("expand %q: expected %v, got %v", tc.input, tc.expected, got)
+			}
+		})
+	}
+}
+
+func TestExpandMediaFileNamePatterns(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmpDir, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"a1-1.JPG", "a1-2.jpg", "a1-2.jpg_480_thumb.jpg", "a2-1.png", "a2-2.mp4", "a2-3.PNG", "a2-notes.txt",
+		"b[1].jpg", "b1.jpg", "sub/a1-3.jpg",
+	} {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name     string
+		input    string
+		expected []string
+	}{
+		{"extensions in any case, without thumbnails", "a1*", []string{"a1-1.JPG", "a1-2.jpg"}},
+		{"in the order of names, without other files", "a2*", []string{"a2-1.png", "a2-2.mp4", "a2-3.PNG"}},
+		{"optional extension", "a*-1", []string{"a1-1.JPG", "a2-1.png"}},
+		{"written extension is exact", "a1*.jpg", []string{"a1-2.jpg"}},
+		{"written upper-case extension is exact", "*.JPG", []string{"a1-1.JPG"}},
+		{"written extension is the last one", "*2.jpg", []string{"a1-2.jpg"}},
+		{"single character", "a?-1", []string{"a1-1.JPG", "a2-1.png"}},
+		{"set of characters", "a[13]-*", []string{"a1-1.JPG", "a1-2.jpg"}},
+		{"name is case-sensitive", "A1*", nil},
+		{"sub-directory", "sub/*", []string{"sub/a1-3.jpg"}},
+		{"existing file with brackets", "b[1].jpg", []string{"b[1].jpg"}},
+		{"existing file with brackets, no extension", "b[1]", []string{"b[1].jpg"}},
+		{"no match", "c*", nil},
+		{"no match with extension", "c*.jpg", nil},
+		{"unclosed bracket", "a[1", nil},
+		{"missing dir", "gone/*", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1158,6 +1208,294 @@ date: 2026-04-18
 	verifyStringContains(post.Body, `<div class="caption">The clip</div>`, t)
 	if len(post.Warnings) != 0 {
 		t.Errorf("expected no warnings, got %v", post.Warnings)
+	}
+}
+
+func TestMediaDirectiveExtensionlessWithUpperCaseExtensions(t *testing.T) {
+	resLoader := setupMediaCaptionFixture(t, "upper", []string{"a-1.JPG", "a-2.PNG", "a-3.GIF", "a-4.MP4"})
+
+	postContent := `---
+date: 2026-04-18
+---
+
+{media:a-1,a-2,a-3,a-4 | a-2: Second}`
+
+	post := parsePost("upper", postContent, defaultConfig(), resLoader)
+
+	for _, name := range []string{"a-1.JPG", "a-2.PNG", "a-3.GIF", "a-4.MP4"} {
+		verifyStringContains(post.Body, `"/media/post/upper/`+name+`"`, t)
+	}
+	verifyStringContains(post.Body, `<div class="caption">Second</div>`, t)
+}
+
+func TestMediaDirectiveWithPattern(t *testing.T) {
+	own := func(names ...string) []string {
+		var uris []string
+		for _, name := range names {
+			uris = append(uris, "/media/post/pattern/"+name)
+		}
+		return uris
+	}
+	cases := []struct {
+		name     string
+		content  string
+		expected []string
+	}{
+		{"images", "{media:a1*}", own("a1-1.JPG", "a1-2.jpg")},
+		{"video and images", "{media:a2*}", own("a2-1.png", "a2-2.PNG", "a2-video.mp4")},
+		{"several patterns", "{media(cc=1):a1*, a2-?}", own("a1-1.JPG", "a1-2.jpg", "a2-1.png", "a2-2.PNG")},
+		{"properties", "{media(cc=2):a1*}", own("a1-1.JPG", "a1-2.jpg")},
+		{"with-media", "{with-media:a1*}text{/}", own("a1-1.JPG", "a1-2.jpg")},
+		{"in columns", "{cols}{col}{media:a1*}{/}{col}text{/}{//}", own("a1-1.JPG", "a1-2.jpg")},
+		{"file name before the pattern", "{media:a1-2,a1*}", own("a1-2.jpg", "a1-1.JPG")},
+		{"file name after the pattern", "{media:a1*,a1-1}", own("a1-1.JPG", "a1-2.jpg")},
+		{"overlapping patterns", "{media:a1-2*,a1*}", own("a1-2.jpg", "a1-1.JPG")},
+		{"file name twice", "{media:a1-2,a1-2.jpg}", own("a1-2.jpg", "a1-2.jpg")},
+		{"rest of the media", "{media:a1*} {media}", own("a1-1.JPG", "a1-2.jpg", "a2-1.png", "a2-2.PNG", "a2-video.mp4")},
+		{"own files before shared ones", "{media:*-1}", own("a1-1.JPG", "a2-1.png")},
+		{"shared files", "{media:s*}", []string{"/media/shared/s-1.JPG", "/media/shared/s-2.png"}},
+	}
+	resLoader := setupMediaCaptionFixture(t, "pattern", []string{"a1-1.JPG", "a1-2.jpg", "a2-1.png", "a2-2.PNG", "a2-video.mp4"})
+	writeSharedMedia(t, "s-1.JPG", "s-2.png")
+	shownMediaRegexp := regexp.MustCompile(`(?:<a [^>]*href|<video [^>]*src)="([^"]*)"`)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			post := parsePost("pattern", "---\ndate: 2026-04-18\n---\n\n"+tc.content, defaultConfig(), resLoader)
+			var got []string
+			for _, m := range shownMediaRegexp.FindAllStringSubmatch(post.Body, -1) {
+				got = append(got, m[1])
+			}
+			if !slices.Equal(got, tc.expected) {
+				t.Errorf("expected %v, got %v\n%s", tc.expected, got, post.Body)
+			}
+			if len(post.Warnings) != 0 || len(post.Errors) != 0 {
+				t.Errorf("expected no warnings and errors, got %v, %v", post.Warnings, post.Errors)
+			}
+		})
+	}
+}
+
+// Every block of images or videos is a list of columns here.
+func TestMediaIsShownInOrder(t *testing.T) {
+	type columns = [][]string
+	cases := []struct {
+		name     string
+		content  string
+		expected []columns
+	}{
+		{"all media", "{media}", []columns{{{"1.jpg"}, {"2.jpg"}}, {{"3.mp4", "4.mov"}}, {{"5.png", "8.jpg"}, {"6.jpg", "9.jpg"}, {"7.jpg"}}}},
+		{"number of columns, for images only", "{media(cc=2)}",
+			[]columns{{{"1.jpg"}, {"2.jpg"}}, {{"3.mp4", "4.mov"}}, {{"5.png", "7.jpg", "9.jpg"}, {"6.jpg", "8.jpg"}}}},
+		{"video in between", "{media:2.jpg,3.mp4,1.jpg}", []columns{{{"2.jpg"}}, {{"3.mp4"}}, {{"1.jpg"}}}},
+		{"video first", "{media:4,3,1}", []columns{{{"4.mov", "3.mp4"}}, {{"1.jpg"}}}},
+		{"video last", "{media:1,2,3}", []columns{{{"1.jpg"}, {"2.jpg"}}, {{"3.mp4"}}}},
+		{"pattern", "{media:[2-5]*}", []columns{{{"2.jpg"}}, {{"3.mp4", "4.mov"}}, {{"5.png"}}}},
+		{"images only", "{media:1,2,5}", []columns{{{"1.jpg"}, {"2.jpg"}, {"5.png"}}}},
+		{"videos only", "{media:3,4}", []columns{{{"3.mp4", "4.mov"}}}},
+		{"with-media", "{with-media:2,3,5}text{/}", []columns{{{"2.jpg"}}, {{"3.mp4"}}, {{"5.png"}}}},
+		{"with-media, number of columns", "{with-media(cc=2):3,1,2,5}text{/}", []columns{{{"3.mp4"}}, {{"1.jpg", "5.png"}, {"2.jpg"}}}},
+		{"nothing to show", "{media:x*}", nil},
+	}
+	resLoader := setupMediaCaptionFixture(t, "order", []string{"9.jpg", "8.jpg", "7.jpg", "6.jpg", "5.png", "4.mov", "3.mp4", "2.jpg", "1.jpg"})
+	shownMediaRegexp := regexp.MustCompile(`(?:<a [^>]*href|<video [^>]*src)="/media/post/order/([^"]*)"`)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := parsePost("order", "---\ndate: 2026-04-18\n---\n\n"+tc.content, defaultConfig(), resLoader).Body
+			var got []columns
+			for _, block := range strings.Split(body, `<section class="items">`)[1:] {
+				var blockColumns columns
+				for _, column := range strings.Split(block, `<div class="column">`)[1:] {
+					var names []string
+					for _, m := range shownMediaRegexp.FindAllStringSubmatch(column, -1) {
+						names = append(names, m[1])
+					}
+					blockColumns = append(blockColumns, names)
+				}
+				got = append(got, blockColumns)
+			}
+			if !reflect.DeepEqual(got, tc.expected) {
+				t.Errorf("expected %v, got %v\n%s", tc.expected, got, body)
+			}
+		})
+	}
+}
+
+func TestListedMediaIsInOrder(t *testing.T) {
+	setupMediaCaptionFixture(t, "order", []string{"3.jpg", "2.mp4", "1.jpg", "1.jpg_480_thumb.jpg"})
+	writeSharedMedia(t, "3.mp4", "2.jpg", "1.mov")
+	if got, expected := listAllMedia(Post, "order", nil), []string{"1.jpg", "2.mp4", "3.jpg"}; !slices.Equal(got, expected) {
+		t.Errorf("expected %v, got %v", expected, got)
+	}
+	if got, expected := listSharedMedia(), []string{"1.mov", "2.jpg", "3.mp4"}; !slices.Equal(got, expected) {
+		t.Errorf("shared: expected %v, got %v", expected, got)
+	}
+}
+
+func TestMissingMediaFiles(t *testing.T) {
+	message := func(name string, directive string) string {
+		return `no media file matches "` + name + `" in {` + directive + `} directive`
+	}
+	cases := []struct {
+		name     string
+		content  string
+		warnings []string
+		errors   []string
+	}{
+		{"pattern", "{media:c*}", []string{message("c*", "media")}, nil},
+		{"pattern with extension", "{media:c*.jpg}", []string{message("c*.jpg", "media")}, nil},
+		{"name", "{media:c}", []string{message("c", "media")}, nil},
+		{"unsupported extension", "{media:notes.txt}", []string{message("notes.txt", "media")}, nil},
+		{"image with extension", "{media:c.jpg}", nil, []string{message("c.jpg", "media")}},
+		{"video with extension", "{media:c.mp4}", nil, []string{message("c.mp4", "media")}},
+		{"written extension in another case", "{media:a-1.jpg}", nil, []string{message("a-1.jpg", "media")}},
+		{"some of the files", "{media:a-1,b*,c.png,c,s-1}", []string{message("b*", "media"), message("c", "media")}, []string{message("c.png", "media")}},
+		{"with-media", "{with-media:c*,c.jpg}text{/}", []string{message("c*", "with-media")}, []string{message("c.jpg", "with-media")}},
+		{"in columns", "{cols}{col}{media:c*,c.jpg}{/}{col}text{/}{//}", []string{message("c*", "media")}, []string{message("c.jpg", "media")}},
+		{"same name several times", "{media:c,c,c.jpg,c.jpg} {media:c,c.jpg}", []string{message("c", "media")}, []string{message("c.jpg", "media")}},
+		{"existing files", "{media:a-1,a-2.png,a*,*.JPG} {media}", nil, nil},
+		{"shared files", "{media:s-1,s-1.jpg,s*}", nil, nil},
+		{"all media", "{with-media}text{/}", nil, nil},
+	}
+	resLoader := setupMediaCaptionFixture(t, "missing", []string{"a-1.JPG", "a-2.png", "notes.txt"})
+	writeSharedMedia(t, "s-1.jpg")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			post := parsePost("missing", "---\ndate: 2026-04-18\n---\n\n"+tc.content, defaultConfig(), resLoader)
+			if !slices.Equal(post.Warnings, tc.warnings) {
+				t.Errorf("expected warnings %q, got %q", tc.warnings, post.Warnings)
+			}
+			if !slices.Equal(post.Errors, tc.errors) {
+				t.Errorf("expected errors %q, got %q", tc.errors, post.Errors)
+			}
+			for _, name := range []string{"/c*", "/c.", "/a-1.jpg"} {
+				if strings.Contains(post.Body, name) {
+					t.Errorf("missing file %q is shown:\n%s", name, post.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestCaptionsWithoutFileWarn(t *testing.T) {
+	unused := func(name string) string {
+		return `caption for "` + name + `" in {media} directive matches none of its files`
+	}
+	const missing = `no media file matches "c" in {media} directive`
+	cases := []struct {
+		name     string
+		content  string
+		expected []string
+	}{
+		{"name", "{media:a* | c: Text}", []string{unused("c")}},
+		{"name with extension", "{media:a* | a-1.jpg: Text}", []string{unused("a-1.jpg")}},
+		{"pattern", "{media:a* | c*: Text}", []string{unused("c*")}},
+		{"file that is not listed", "{media:a-1 | a-2: Text}", []string{unused("a-2")}},
+		{"several, in a fixed order", "{media:a* | e: Text | c: Text | a-1: Text | d*: Text}", []string{unused("c"), unused("d*"), unused("e")}},
+		{"all media", "{media | c: Text}", []string{unused("c")}},
+		{"file left out of all media", "{media:a-1} {media | a-1: Text}", []string{unused("a-1")}},
+		{"caption of a missing file, which is reported already", "{media:a*,c | c: Text}", []string{missing}},
+		{"nameless caption of a missing file", "{media:c|Text}", []string{missing}},
+
+		{"used names", "{media:a*,b[1] | a-1: Text | a-2.png: Text | b[1]: Text}", nil},
+		{"used brackets with extension", "{media:b* | b[1].jpg: Text}", nil},
+		{"used pattern", "{media:a* | *-2: Text}", nil},
+		{"less specific than another one", "{media:a-1 | a*: Text | a-1: Text}", nil},
+		{"nameless", "{media:a*|Text}", nil},
+		{"sub-directory", "{media:sub/* | sub/a-3: Text}", nil},
+	}
+	resLoader := setupMediaCaptionFixture(t, "unused", []string{"a-1.JPG", "a-2.png", "b[1].jpg"})
+	writeTestFile(t, "deploy/media/post/unused/sub/a-3.jpg", "fake")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			post := parsePost("unused", "---\ndate: 2026-04-18\n---\n\n"+tc.content, defaultConfig(), resLoader)
+			if !slices.Equal(post.Warnings, tc.expected) {
+				t.Errorf("expected warnings %q, got %q", tc.expected, post.Warnings)
+			}
+			if len(post.Errors) != 0 {
+				t.Errorf("expected no errors, got %q", post.Errors)
+			}
+		})
+	}
+}
+
+func TestOnlyUnknownWrappingDirectivesAreReported(t *testing.T) {
+	const failed = "failed to process "
+	cases := []struct {
+		name     string
+		content  string
+		output   string
+		warnings []string
+		shown    []string
+	}{
+		{"media in columns", "{cols}{col}{media:1}{/}{col}{media(cc=2):2} Second{/}{//}", "", nil, []string{"/1.jpg", "/2.jpg", "Second"}},
+		{"all media in a column", "{cols}{col}{media}{/}{col}Text{/}{//}", "", nil, []string{"/1.jpg", "/2.jpg", "Text"}},
+		{"embedded video in a column", "{cols}{col}{embed:youtu.be/abc}{/}{col}Text{/}{//}", "", nil, []string{"youtube", "abc", "Text"}},
+		{"wrapping directive in a column", "{cols}{col}{with-media:1}First{/}{media:2}{/}{//}", "", nil, []string{"with-media", "/1.jpg", "First", "/2.jpg"}},
+		{"media instead of with-media", "{media:1} Text{/}", "", []string{"unparsed directive: {/}"}, []string{"/1.jpg", "Text"}},
+		{"unknown directive", "{with-medai:1}Text{/}", failed + "with-medai directive", []string{"unparsed directive: {with-medai:1}", "unparsed directive: {/}"}, []string{"Text"}},
+	}
+	resLoader := setupMediaCaptionFixture(t, "wrap", []string{"1.jpg", "2.jpg"})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var post post
+			output := captureOutput(t, func() {
+				post = parsePost("wrap", "---\ndate: 2026-04-18\n---\n\n"+tc.content, defaultConfig(), resLoader)
+			})
+			if tc.output == "" && strings.Contains(output, failed) || !strings.Contains(output, tc.output) {
+				t.Errorf("expected the output %q, got %q", tc.output, output)
+			}
+			if !slices.Equal(post.Warnings, tc.warnings) || len(post.Errors) != 0 {
+				t.Errorf("expected warnings %q and no errors, got %q, %q", tc.warnings, post.Warnings, post.Errors)
+			}
+			for _, text := range tc.shown {
+				verifyStringContains(post.Body, text, t)
+			}
+		})
+	}
+}
+
+func TestMediaOfDraftIsNotReported(t *testing.T) {
+	newTestSite(t, map[string]string{
+		"drafts/media/post/a/1.JPG":  "fake",
+		"deploy/media/shared/s1.jpg": "fake",
+	})
+	var listed, warnings, errs []string
+	media := resolveDirectiveMedia("1,1.JPG,s*", "media", Post, "a", defaultConfig(), &listed, &warnings, &errs)
+	if len(media) != 3 || len(warnings) != 0 || len(errs) != 0 {
+		t.Errorf("expected 3 files and nothing to report, got %v, %v, %v", mediaUris(media), warnings, errs)
+	}
+}
+
+func TestMediaCaptionsWithPattern(t *testing.T) {
+	cases := []struct {
+		name     string
+		mediaArg string
+		expected []string
+	}{
+		{"nameless", "a*|All", []string{"All", "All", "All"}},
+		{"by pattern", "a* | a*: All", []string{"All", "All", "All"}},
+		{"by pattern, some of the files", "a* | *-2: Second", []string{"", "Second", ""}},
+		{"by pattern, files listed by name", "a-1,a-2.jpg | a*: Both", []string{"Both", "Both"}},
+		{"by pattern, all media", "| a-[13]: Odd", []string{"Odd", "", "Odd"}},
+		{"by file name", "a* | a-2: Second", []string{"", "Second", ""}},
+		{"file name over pattern", "a* | a*: Other | a-2: Second", []string{"Other", "Second", "Other"}},
+		{"longer pattern over shorter one", "a* | *: Any | a-2*: Second", []string{"Any", "Second", "Any"}},
+	}
+	setupMediaCaptionFixture(t, "caps-pattern", []string{"a-1.JPG", "a-2.jpg", "a-3.png"})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var listed, warnings, errs []string
+			var got []string
+			for _, m := range resolveDirectiveMedia(tc.mediaArg, "media", Post, "caps-pattern", defaultConfig(), &listed, &warnings, &errs) {
+				got = append(got, m.Caption)
+			}
+			if !slices.Equal(got, tc.expected) {
+				t.Errorf("expected captions %q, got %q", tc.expected, got)
+			}
+			if len(warnings) != 0 {
+				t.Errorf("expected no warnings, got %v", warnings)
+			}
+		})
 	}
 }
 

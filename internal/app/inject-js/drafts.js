@@ -48,6 +48,17 @@ function isDraft(type, id) {
     });
 }
 
+// Nothing is selected on the page of a single draft: it's none of the views, and each of them has to be clickable.
+function currentView() {
+    if (location.pathname === draftsPath) {
+        return 'drafts';
+    }
+    const isDraftPage = draftList.drafts.some(function(draft) {
+        return draft.url === location.pathname;
+    });
+    return isDraftPage ? '' : pageView;
+}
+
 // The buttons below the page header, which --watch-reload only has while there are drafts.
 function pageControls() {
     let controlsEl = document.querySelector('.admin-create .admin-controls');
@@ -79,7 +90,7 @@ function renderViewSwitch() {
     }
     const switchEl = document.createElement('div');
     switchEl.id = id;
-    const selectedView = location.pathname === draftsPath ? 'drafts' : pageView;
+    const selectedView = currentView();
     [
         {view: 'all', icon: 'fa-list', label: 'All', hint: 'Show everything, including drafts'},
         {view: 'published', icon: 'fa-eye', label: 'Published', hint: 'Show published pages/posts only, hide drafts'},
@@ -109,15 +120,12 @@ function selectView(view, selectedView) {
     if (view === selectedView) {
         return;
     }
-    const isDraftPage = draftList.drafts.some(function(draft) {
-        return draft.url === location.pathname;
-    });
     if (view === 'drafts') {
         location.href = draftsPath;
-    } else if (selectedView === 'drafts' || view === 'published' && isDraftPage) {
-        location.href = draftList.postsUrl;
-    } else {
+    } else if (selectedView === pageView) {
         location.reload();
+    } else {
+        location.href = draftList.postsUrl;
     }
 }
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime/debug"
 	"slices"
@@ -66,6 +67,25 @@ func requireResponse(t *testing.T, r *httptest.ResponseRecorder, status int, bod
 	if r.Code != status || !strings.Contains(r.Body.String(), bodyPart) {
 		t.Fatalf("expected HTTP %d containing %q, got HTTP %d: %q", status, bodyPart, r.Code, r.Body.String())
 	}
+}
+
+func TestImageUploadedAfterItIsListed(t *testing.T) {
+	config := newTestSite(t, map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nGood"})
+	regenerate(config, getResourceLoader(config))
+	const missing = `no media file matches "1.jpg" in {media} directive`
+
+	requireResponse(t, adminRequest(t, config, http.MethodPost, "/admin-edit?type=post&id=a", "---\ndate: 2026-01-01\n---\n\nNew {media:1.jpg}"),
+		http.StatusUnprocessableEntity, missing)
+	verifyStringContains(readTestFile(t, "deploy/post/a.html"), "Good", t)
+
+	requireResponse(t, adminUpload(t, config, "/admin-media?type=post&id=a", "1.jpg", 10), http.StatusCreated, "1.jpg")
+	requireErrorsContaining(t, currentContentErrors())
+	verifyStringContains(readTestFile(t, "deploy/post/a.html"), `"/media/post/a/1.jpg"`, t)
+
+	// the last good version stays, so the page can still be opened and fixed
+	requireResponse(t, adminRequest(t, config, http.MethodDelete, "/admin-media?type=post&id=a&fileName=1.jpg", ""), http.StatusResetContent, "")
+	requireErrorsContaining(t, currentContentErrors(), missing)
+	verifyStringContains(readTestFile(t, "deploy/post/a.html"), "New", t)
 }
 
 func TestAdminEditReportsContentMistake(t *testing.T) {
@@ -540,11 +560,13 @@ func TestPageOpenedBeforeRestartIsReloaded(t *testing.T) {
 	}
 }
 
-func servedContentErrors(t *testing.T, mux *http.ServeMux) []string {
+func servedContentErrors(t *testing.T, mux *http.ServeMux, view siteView) []contentErrorEntry {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/content-errors", nil))
-	var errs []string
+	request := httptest.NewRequest(http.MethodGet, "/content-errors", nil)
+	request.AddCookie(&http.Cookie{Name: siteViewCookieName, Value: string(view)})
+	mux.ServeHTTP(recorder, request)
+	var errs []contentErrorEntry
 	if err := json.Unmarshal(recorder.Body.Bytes(), &errs); err != nil || errs == nil {
 		t.Fatalf("expected a JSON list of errors, got HTTP %d: %q", recorder.Code, recorder.Body.String())
 	}
@@ -569,7 +591,10 @@ func TestContentErrorsAreServedAsData(t *testing.T) {
 			mux := newServeMux("localhost:0", admin, watch, config, getResourceLoader(config))
 
 			regenerate(config, getResourceLoader(config))
-			requireErrorsContaining(t, servedContentErrors(t, mux), "a.md: invalid date")
+			errs := servedContentErrors(t, mux, siteViewAll)
+			if len(errs) != 1 || errs[0].Source == nil || errs[0].Source.Title != "posts/a.md" || !strings.HasPrefix(errs[0].Text, "invalid date") {
+				t.Errorf("expected the invalid date of posts/a.md, got %+v", errs)
+			}
 			page := httptest.NewRecorder()
 			mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/", nil))
 			if strings.Contains(page.Body.String(), "invalid date") {
@@ -578,8 +603,100 @@ func TestContentErrorsAreServedAsData(t *testing.T) {
 
 			writeTestFile(t, "posts/a.md", "---\ndate: 2026-01-01\n---\n\nFixed")
 			regenerate(config, getResourceLoader(config))
-			requireErrorsContaining(t, servedContentErrors(t, mux))
+			if errs := servedContentErrors(t, mux, siteViewAll); len(errs) != 0 {
+				t.Errorf("expected no errors, got %+v", errs)
+			}
 		})
+	}
+}
+
+func TestContentErrorsLinkToWhereTheyCanBeFixed(t *testing.T) {
+	const text = "---\ndate: 2026-01-01\n---\n\nText"
+	config := newTestSite(t, map[string]string{
+		"pages/home.md": "Text", "pages/p.md": "Text", "posts/a.md": text, "drafts/posts/d.md": text, "drafts/pages/e.md": "Text",
+	})
+	config.homePage = "home"
+	regenerate(config, getResourceLoader(config))
+	mux := newServeMux("localhost:0", true, nil, config, getResourceLoader(config))
+
+	for _, path := range []string{"pages/home.md", "pages/p.md", "posts/a.md", "posts/new.md", "drafts/posts/d.md", "drafts/posts/new-d.md"} {
+		writeTestFile(t, path, "---\ndate: 2026-13-45\n---\n\n{media:1.jpg}")
+	}
+	writeTestFile(t, "posts/only-with-drafts.md", text+" [d]({%page:e%})")
+	regenerate(config, getResourceLoader(config))
+
+	for _, view := range []siteView{siteViewAll, siteViewPublished} {
+		t.Run(string(view), func(t *testing.T) {
+			expected := map[string]string{
+				"pages/home.md": "/", "pages/p.md": "/page/p.html", "posts/a.md": "/post/a.html",
+				"posts/new.md": "/post/new.html", "posts/only-with-drafts.md": "/post/only-with-drafts.html",
+				"drafts/posts/d.md": "/post/d.html", "drafts/posts/new-d.md": "/post/new-d.html",
+			}
+			if view == siteViewPublished {
+				expected["posts/new.md"], expected["posts/only-with-drafts.md"] = "", ""
+			}
+			got := make(map[string]string)
+			for _, entry := range servedContentErrors(t, mux, view) {
+				if entry.Source == nil {
+					t.Errorf("no file: %+v", entry)
+					continue
+				}
+				got[entry.Source.Title] = entry.Source.URL
+				if entry.Text == "" || strings.Contains(entry.Text, ".md") {
+					t.Errorf("the file must not be repeated: %+v", entry)
+				}
+				if entry.Source.URL == "" {
+					continue
+				}
+				request := httptest.NewRequest(http.MethodGet, entry.Source.URL, nil)
+				request.AddCookie(&http.Cookie{Name: siteViewCookieName, Value: string(view)})
+				page := httptest.NewRecorder()
+				mux.ServeHTTP(page, request)
+				requireResponse(t, page, http.StatusOK, "Text")
+			}
+			if !maps.Equal(got, expected) {
+				t.Errorf("expected:\n%v\ngot:\n%v", expected, got)
+			}
+		})
+	}
+}
+
+func TestContentErrorEntries(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/titled.md": "---\ndate: 2026-13-45\ntitle: \"Trip: *day* 1\"\n---\n\nText", "deploy/post/titled.html": "Text",
+		"posts/tabs.md": "---\ntitle:\tTabs\n---\n\nText", "deploy/post/tabs.html": "Text",
+		"posts/lines.md": "---\ntitle: |-\n  Two\n  lines\n---\n\nText", "deploy/post/lines.html": "Text",
+		"posts/number.md": "---\ntitle: 2026\n---\n\nText", "deploy/post/number.html": "Text",
+		"posts/broken.md": "---\ntitle: \"Broken\n---\n\nText", "deploy/post/broken.html": "Text",
+		"posts/untitled.MD": "title: Text", "deploy/post/untitled.html": "Text",
+		"posts/B 1#.md": "Text", "deploy/post/B 1#.html": "Text",
+		"posts/unseen.md":          "---\ntitle: Unseen\n---\n\nText",
+		"deploy/post/deleted.html": "Text",
+	})
+	link := func(title string, url string) *linkingContent { return &linkingContent{Title: title, URL: url} }
+	for _, c := range []struct {
+		err      string
+		expected contentErrorEntry
+	}{
+		{"posts/titled.md: invalid date: \"x: y\"", contentErrorEntry{link("Trip: *day* 1", "/post/titled.html"), "invalid date: \"x: y\""}},
+		{"posts/tabs.md: several\nlines", contentErrorEntry{link("Tabs", "/post/tabs.html"), "several\nlines"}},
+		{"posts/lines.md: x", contentErrorEntry{link("Two lines", "/post/lines.html"), "x"}},
+		// like on its page, that's no title
+		{"posts/number.md: x", contentErrorEntry{link("posts/number.md", "/post/number.html"), "x"}},
+		{"posts/broken.md: x", contentErrorEntry{link("posts/broken.md", "/post/broken.html"), "x"}},
+		{"posts/untitled.MD: x", contentErrorEntry{link("posts/untitled.MD", "/post/untitled.html"), "x"}},
+		{"posts/B 1#.md: invalid ID", contentErrorEntry{link("posts/B 1#.md", "/post/B%201%23.html"), "invalid ID"}},
+		{"posts/deleted.md: x", contentErrorEntry{link("posts/deleted.md", "/post/deleted.html"), "x"}},
+		// the file is all there is to find it by
+		{"posts/unseen.md: x", contentErrorEntry{link("posts/unseen.md", ""), "x"}},
+		// these aren't fixed on a single page
+		{"include/header.html: links to post \"a\", which is a draft", contentErrorEntry{nil, "include/header.html: links to post \"a\", which is a draft"}},
+		{"two files with the same ID: posts/a.md and drafts/posts/a.md", contentErrorEntry{nil, "two files with the same ID: posts/a.md and drafts/posts/a.md"}},
+		{"home page not found: 'x'", contentErrorEntry{nil, "home page not found: 'x'"}},
+	} {
+		if got := contentErrorEntries([]string{c.err}, siteViewAll, config); len(got) != 1 || !reflect.DeepEqual(got[0], c.expected) {
+			t.Errorf("%q: expected %+v %+v, got %+v %+v", c.err, c.expected, c.expected.Source, got[0], got[0].Source)
+		}
 	}
 }
 

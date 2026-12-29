@@ -123,7 +123,7 @@ func newServeMux(addr string, admin bool, watch chan watchReloadData, config app
 	})
 	if withDrafts {
 		mux.HandleFunc("/content-errors", func(writer http.ResponseWriter, request *http.Request) {
-			writeJSON(writer, append([]string{}, currentContentErrors()...))
+			writeJSON(writer, contentErrorEntries(currentContentErrors(), requestedSiteView(request), config))
 		})
 		mux.HandleFunc("GET /draft-list", func(writer http.ResponseWriter, request *http.Request) {
 			if admin {

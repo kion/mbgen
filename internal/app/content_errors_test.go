@@ -27,8 +27,8 @@ func TestParsePostReportsContentMistakes(t *testing.T) {
 		{"invalid time", "date: 2026-01-02\ntime: 25:99", "Body", `invalid time "25:99"`},
 		{"single tag instead of a list", "tags: TagA", "Body", "tags: expected a list"},
 		{"tag that YAML does not read as text", "tags:\n  - yes", "Body", "wrap it in quotes"},
-		{"media property without a value", "title: T", "{media(x):1.jpg}", `malformed property "x" in {media} directive`},
-		{"wrap directive property without a value", "title: T", "{with-media(x):1.jpg} text {/}", `malformed property "x" in {with-media} directive`},
+		{"media property without a value", "title: T", "{media(x)}", `malformed property "x" in {media} directive`},
+		{"wrap directive property without a value", "title: T", "{with-media(x)} text {/}", `malformed property "x" in {with-media} directive`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -43,13 +43,28 @@ func TestParsePostReportsContentMistakes(t *testing.T) {
 	}
 }
 
+func TestMissingMediaFileStopsGenerating(t *testing.T) {
+	config := newTestSite(t, map[string]string{
+		"posts/a.md": "---\ndate: 2026-01-01\n---\n\n{media:1.jpg}",
+		"pages/p.md": "{media:gone*}",
+	})
+	requireErrorsContaining(t, generateSite(config), filepath.Join("posts", "a.md")+`: no media file matches "1.jpg" in {media} directive`)
+	if fileExists("deploy/post/a.html") {
+		t.Error("nothing must be generated")
+	}
+
+	writeTestFile(t, "deploy/media/post/a/1.jpg", "fake")
+	requireErrorsContaining(t, generateSite(config))
+	verifyStringContains(readTestFile(t, "deploy/post/a.html"), `"/media/post/a/1.jpg"`, t)
+}
+
 func TestParsePageReportsMalformedDirectiveProperty(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("a content mistake must not panic: %v", r)
 		}
 	}()
-	p := parsePage("sample", "{cols} {col} {media(x):1.jpg} {/} {//}", defaultConfig(), testResLoader())
+	p := parsePage("sample", "{cols} {col} {media(x)} {/} {//}", defaultConfig(), testResLoader())
 	requireErrorsContaining(t, p.Errors, `malformed property "x" in {media} directive`)
 }
 

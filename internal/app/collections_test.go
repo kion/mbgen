@@ -475,6 +475,30 @@ func TestResolveCollectionMediaExtensionlessViaRelatedPost(t *testing.T) {
 	}
 }
 
+func TestResolveCollectionMediaWithPattern(t *testing.T) {
+	setupMediaCaptionFixture(t, "post-1", []string{"a-1.JPG", "a-2.png"})
+	writePostMedia(t, "post-2", "a-3.jpg", "b-1.jpg", "b-2.PNG")
+	writeSharedMedia(t, "c-1.jpg")
+
+	posts := []post{
+		{Id: "post-1", Collections: []postCollectionRef{collRef("Books", "Item 1", "a-2", "a*", "b*", "c*", "d*")}},
+		{Id: "post-2", Collections: []postCollectionRef{collRef("Books", "Item 1")}},
+	}
+
+	resolveCollectionMedia(posts, defaultConfig())
+
+	expected := []string{
+		"/media/post/post-1/a-2.png", "/media/post/post-1/a-1.JPG",
+		"/media/post/post-2/b-1.jpg", "/media/post/post-2/b-2.PNG", "/media/shared/c-1.jpg",
+	}
+	if got := mediaUris(aggregateCollections(posts)[0].Items[0].Media); !equalStringSlices(got, expected) {
+		t.Errorf("expected %v, got %v", expected, got)
+	}
+	if w := posts[0].Warnings; len(w) != 1 || !strings.Contains(w[0], `unresolved image reference "d*"`) {
+		t.Errorf("expected a single warning about d*, got %v", w)
+	}
+}
+
 func TestResolveCollectionMediaNonImageViaRelatedPostWarns(t *testing.T) {
 	setupMediaCaptionFixture(t, "post-1", nil)
 	writePostMedia(t, "post-2", "clip.mp4")

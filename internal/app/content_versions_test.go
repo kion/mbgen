@@ -80,7 +80,7 @@ func TestOnlyPostWithMistakeKeepsItsOldVersion(t *testing.T) {
 		"invalid date":          {taggedPost("2026-13-45", "New-B"), "invalid date"},
 		"missing date":          {"---\ntags:\n  - X\n---\n\nNew-B", "missing date"},
 		"tags that are no list": {"---\ndate: 2026-01-09\ntags: X\n---\n\nNew-B", "tags: expected a list"},
-		"malformed directive":   {taggedPost("2026-01-09", "New-B {media(x):1.jpg}"), "malformed property"},
+		"malformed directive":   {taggedPost("2026-01-09", "New-B {media(x)}"), "malformed property"},
 		"broken link":           {taggedPost("2026-01-09", "New-B [x]({%post:gone%})"), `links to post "gone"`},
 		"image of another post": {taggedPost("2026-01-09", "New-B ![x](/media/post/c/1.jpg)"), `uses "/media/post/c/1.jpg"`},
 	} {
